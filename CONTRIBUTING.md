@@ -19,7 +19,7 @@ pytest                    # ~4 min, fully offline
 prediction, publish-time grids and the API. For a deeper search before a release run
 `YTVIEWS_PROPERTY_EXAMPLES=500 pytest tests/test_properties.py`.
 
-CI runs the same checks on Python 3.10 and 3.12.
+CI runs the same checks on Python 3.10, 3.12 and 3.13.
 
 ## Ground rules
 
