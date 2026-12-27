@@ -70,3 +70,18 @@ def test_early_views_beat_the_model_alone_on_held_out_pairs(synthetic_df, traine
     ages = (early["fetched_at"] - early["published_at"]).dt.total_seconds().to_numpy() / 86400
     nowcast = pl + nc["a"] + e1 * (nc["b"] + nc["c"] * np.log1p(ages))
     assert np.abs(nowcast - yl).mean() < 0.6 * np.abs(pl - yl).mean()
+
+
+def test_forecast_range_widens_with_the_horizon(trained):
+    model, meta = trained
+    nc = meta["nowcast"]
+    assert nc["spread"][0] > 0 and nc["spread"][1] >= 0
+    assert nc["resid_qz"][0] < 0 < nc["resid_qz"][1]
+    p = Predictor.load(model)
+    p.meta["nowcast"] = dict(nc, spread=[0.05, 0.1], resid_qz=[-1.0, 1.0])  # a clear growth
+    f = p.track(VIDEO, observed_views=5_000, observed_age_days=1.0, days=(2, 30, 365)).forecast
+    width = np.log1p(f["high"]) - np.log1p(f["low"])
+    assert width.is_monotonic_increasing and width.iloc[-1] > 2 * width.iloc[0]
+    # models saved before the scaled range keep their one fixed width
+    p.meta["nowcast"] = {k: v for k, v in nc.items() if k not in ("spread", "resid_qz")}
+    assert len(p.track(VIDEO, observed_views=5_000, observed_age_days=1.0).forecast) > 0

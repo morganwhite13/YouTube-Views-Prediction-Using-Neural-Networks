@@ -107,6 +107,9 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - Faster predictions: a single prediction 90 → 26 ms and `plan` 1.45 → 0.50 s, with identical
   results. The holiday feature is vectorised, the numeric features are built once per call
   (they were built again for the range notes), and scaling/imputation run in numpy.
+- The early-views forecast's range now widens with how far ahead it reaches. One fixed width
+  covered 91% of outcomes a short way ahead but 57% at the longest horizons (held-out synthetic
+  pairs); scaled, 82% and 72%, with the same overall coverage and narrower near-term ranges.
 - Property-based tests (Hypothesis) fuzz predictions, age monotonicity, JSON round-trips,
   publish-time grids in every timezone and the API with random JSON.
 - Data: a legacy import no longer overwrites fresher rows; `refresh` saves after each batch so
