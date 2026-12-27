@@ -160,7 +160,7 @@ def live_uploads(
     predict views or the channel has no uploads younger than ``max_age_days``.
     """
     cols = ["title", "age_days", "views", "expected_now", "pace", "low", "median", "high",
-            "calibrated"]  # fmt: skip
+            "calibrated", "video_id"]  # fmt: skip
     if predictor.target != "views":
         return pd.DataFrame(columns=cols)
     videos = df[df["channel_id"] == channel_id].sort_values("fetched_at")
@@ -175,7 +175,8 @@ def live_uploads(
                              days=(horizon_days,))  # fmt: skip
         f = nc.forecast.iloc[-1]
         rows.append([row["title"], a, float(row["views"]), nc.expected_views, nc.vs_expected,
-                     f["low"], f["median"], f["high"], nc.calibrated])  # fmt: skip
+                     f["low"], f["median"], f["high"], nc.calibrated,
+                     row.get("video_id")])  # fmt: skip
     out = pd.DataFrame(rows, columns=cols)
     return out.sort_values("age_days").reset_index(drop=True)
 

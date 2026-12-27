@@ -127,7 +127,7 @@ def weekly_digest(
     else:
         live = live_uploads(predictor, rows, channel_id,
                             max_age_days=days + 1, horizon_days=30)  # fmt: skip
-        live = live[live["title"].isin(set(new["title"]))]
+        live = live[live["video_id"].isin(set(new["video_id"]))]  # titles can repeat
         if live.empty:
             out += ["New uploads were published, but none has a snapshot yet to judge pace.", ""]
         else:

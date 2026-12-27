@@ -64,3 +64,24 @@ def test_digest_up_to_a_past_date_ignores_later_snapshots(trained, synthetic_df)
     )
     with pytest.raises(ValueError, match="no snapshots"):
         weekly_digest(p, synthetic_df, channel, end="2000-01-01")
+
+
+def test_digest_new_uploads_ignore_older_videos_with_the_same_title(trained, synthetic_df):
+    p = Predictor.load(trained[0])
+    channel = _busiest_channel(synthetic_df)
+    rows = synthetic_df[synthetic_df["channel_id"] == channel]
+    end = rows["fetched_at"].max()
+    latest = rows.sort_values("fetched_at").drop_duplicates("video_id", keep="last")
+    recent = latest[latest["published_at"] >= end - pd.Timedelta(days=7)]
+    if recent.empty:
+        pytest.skip("synthetic channel has no upload in the last week")
+    # A recurring title: an earlier upload with the same name, last seen two days after it was
+    # published (so still "young"), but published before the digest's week.
+    twin = recent.iloc[[0]].copy()
+    twin["video_id"] = "twin"
+    twin["published_at"] = end - pd.Timedelta(days=7.5)
+    twin["fetched_at"] = twin["published_at"] + pd.Timedelta(days=2)
+    df = pd.concat([synthetic_df, twin], ignore_index=True)
+    text = weekly_digest(p, df, channel, days=7)
+    rows_shown = [ln for ln in text.splitlines() if ln.startswith("| ") and " d | " in ln]
+    assert len(rows_shown) <= len(recent)
