@@ -418,7 +418,7 @@ setup if you want a like-for-like run.
 | `ytviews thumbnail-tips` | try simple edits of one thumbnail (brightness, contrast, saturation, sharpness) and rank them against it |
 | `ytviews outliers` | stored videos that beat or missed expectations |
 | `ytviews channel-report` | one-page HTML report for a channel: uploads vs expectations, where recent uploads are heading, title words that work, best times |
-| `ytviews update` | routine upkeep: refresh, Shorts + thumbnails, monitor, retrain with the previous settings if degraded (`--retrain auto\|always\|never`) and keep the new model only if it isn't worse on videos neither model has seen, rewrite reports |
+| `ytviews update` | routine upkeep: refresh, Shorts + thumbnails, monitor, retrain with the previous settings if degraded or saved by an older ytviews with different features (`--retrain auto\|always\|never`) and keep the new model only if it isn't worse on videos neither model has seen, rewrite reports |
 | `ytviews calendar` | plan the order, spacing (`--min-gap`) and hour of up to 8 uploads for the most total views, using the model's days-since-last-upload effect |
 | `ytviews compare-channels MINE OTHER...` | your channel next to others (collected first): size, upload pace, performance against the model, title/length/timing/thumbnail style, and what the channels beating the model do differently |
 | `ytviews export-onnx` | export the network to ONNX, to serve without PyTorch (`YTVIEWS_BACKEND=onnx`, `Dockerfile.serve`) |
