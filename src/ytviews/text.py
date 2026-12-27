@@ -17,6 +17,7 @@ import re
 from typing import Any
 
 import numpy as np
+import pandas as pd
 from sklearn.decomposition import TruncatedSVD
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.pipeline import make_union
@@ -81,8 +82,14 @@ class TfidfSvdEncoder:
             return np.zeros((len(texts), 1), dtype=np.float32)
         if self._svd is None:
             raise RuntimeError("encoder must be fitted first")
-        out = self._svd.transform(self._vectorizer.transform([t.lower() for t in texts]))
-        return out.astype(np.float32)
+        if len(texts) == 0:  # scikit-learn refuses an empty batch
+            return np.zeros((0, self.output_dim), dtype=np.float32)
+        # Each distinct text once: every snapshot of a video (and every augmented copy) repeats
+        # its title and description, so training data is mostly duplicates. Rows are encoded
+        # independently, so the result is the same.
+        codes, unique = pd.factorize(pd.Series([t.lower() for t in texts], dtype=object))
+        out = self._svd.transform(self._vectorizer.transform(list(unique)))
+        return out.astype(np.float32)[codes]
 
 
 class SentenceTransformerEncoder:

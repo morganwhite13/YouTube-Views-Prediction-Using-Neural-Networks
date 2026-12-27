@@ -208,6 +208,10 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   classes or layers changed), reusing the settings in its `meta.json`, and `doctor`/`models`
   flag it. A model that fails to load for another reason (an optional package missing on this
   machine) is reported, never retrained over.
+- Faster TF-IDF text encoding: each distinct title and description is encoded once (training
+  data repeats them for every snapshot and augmented copy). On the bundled synthetic database
+  (6,022 rows, 1,402 distinct titles) encoding goes from 0.84 s to 0.05 s a pass, and a
+  training run encodes about 30 times; predictions are bit-identical.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

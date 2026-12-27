@@ -107,3 +107,13 @@ def test_features_fit_when_every_description_is_empty(synthetic_df):
     fb = FeatureBuilder(text_encoder="tfidf", image_encoder="none").fit(df)
     x = fb.transform(df.head(5))
     assert all(v.shape[0] == 5 for v in (x.values() if isinstance(x, dict) else [x]))
+
+
+def test_tfidf_encodes_each_distinct_text_once_with_the_same_result():
+    titles = ["Minecraft speedrun", "Cooking pasta", "minecraft SPEEDRUN", "Cooking pasta"] * 10
+    enc = text.TfidfSvdEncoder(dim=4).fit(titles)
+    batch = enc.transform(titles)
+    one_by_one = np.vstack([enc.transform([t]) for t in titles])
+    assert np.allclose(batch, one_by_one, atol=1e-6)
+    assert (batch[0] == batch[2]).all()  # case-insensitive, as before
+    assert enc.transform([]).shape == (0, enc.output_dim)
