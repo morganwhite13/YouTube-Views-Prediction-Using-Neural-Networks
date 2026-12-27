@@ -337,26 +337,26 @@ both tables and a short one to paste here.
 
 | model | MAE (log) | R² (log) | median factor error | within 2× | p10–p90 coverage |
 |---|---|---|---|---|---|
-| **ytviews (network + LightGBM blend), tuned** | **0.511** | **0.879** | **1.52×** | **73%** | 80% |
-| neural net only, tuned | 0.539 | 0.867 | 1.54× | 72% | 91% |
-| LightGBM (all features) | 0.588 | 0.819 | 1.55× | 70% | – |
-| ridge (all features) | 0.630 | 0.795 | 1.64× | 63% | – |
+| **ytviews (network + LightGBM blend), tuned** | **0.500** | **0.881** | **1.49×** | **75%** | 81% |
+| neural net only, tuned | 0.543 | 0.863 | 1.54× | 69% | 91% |
+| LightGBM (all features) | 0.583 | 0.823 | 1.54× | 69% | – |
+| ridge (all features) | 0.635 | 0.793 | 1.62× | 63% | – |
 | channel heuristic | 0.782 | 0.702 | 1.87× | 55% | – |
 | global median | 1.629 | −0.172 | 3.81× | 26% | – |
 
-*Median factor error 1.52× = the typical prediction is within ~1.52× of the true view count.
-A second training seed gives 0.509 for the blend (83% coverage). The test set is the newest
+*Median factor error 1.49× = the typical prediction is within ~1.49× of the true view count.
+A second training seed gives 0.494 for the blend (84% coverage). The test set is the newest
 videos, and a third of them are under a week old, as in a real collection of recent uploads.
 Regenerated in December 2026 after several leakage fixes (a video's own future views in its
 channel average, channel history and video counts taken after publishing): earlier versions of
-this table were slightly better (0.493) partly because of those leaks.*
+this table were about as good (0.493) partly because of those leaks.*
 
 The synthetic data includes videos whose views keep growing or fade over months, which no
 pre-publication signal can predict; that sets a floor on the error. The network alone and
-LightGBM trade places depending on the split, and their blend (60% network here, chosen on an
+LightGBM trade places depending on the split, and their blend (50% network here, chosen on an
 inner split) beats both. The blend's p10–p90 range is re-calibrated on that inner split too;
-here it covers 80% of outcomes (83% with the second seed), on target; the training report
-also breaks coverage down by channel size and video age (75–84% across those groups here).
+here it covers 81% of outcomes (84% with the second seed), close to target; the training
+report also breaks coverage down by channel size and video age (77–86% across those groups).
 `ytviews tune` (16 trials, scored on an inner validation split that never touches the test
 set) chose the settings used. On real data, compare against the baselines
 yourself: they are in every report for that reason.
@@ -366,9 +366,9 @@ everything before each cutoff, test on the next slice). On the same synthetic da
 
 | model | mean MAE (log) over 4 folds | spread (std) | within 2× |
 |---|---|---|---|
-| **blend (50% network)** | **0.622** | 0.094 | 64% |
-| neural net only | 0.648 | 0.094 | 62% |
-| LightGBM | 0.652 | 0.089 | 62% |
+| **blend (50% network)** | **0.615** | 0.094 | 65% |
+| neural net only | 0.632 | 0.096 | 64% |
+| LightGBM | 0.651 | 0.091 | 61% |
 | channel heuristic | 0.789 | 0.028 | 52% |
 
 *(Tuned settings, 3-network ensembles.)*
@@ -381,7 +381,7 @@ have the least training data, and best in the latest; the channel heuristic bare
 On the synthetic data the network recovers what was planted: channel size first, then channel
 history and video age (how far into its launch curve a video is), then title wording and
 thumbnail design. It finds the planted publish-time effect only partly: US afternoons and
-evenings +24% over nights (planted +42%) and weekends +3% (planted +16%), averaged over two seeds
+evenings +22% over nights (planted +42%) and weekends +8% (planted +16%), averaged over two seeds
 and nine example videos. Timing is a small effect next to channel size and history, so treat
 `ytviews when` as a tie-breaker. For comparison, v1 reported a log-scale MAE
 of 1.73 on 552 videos, with a random split and no baseline. That number isn't comparable to the

@@ -110,9 +110,9 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - The early-views forecast's range now widens with how far ahead it reaches. One fixed width
   covered 91% of outcomes a short way ahead but 57% at the longest horizons (held-out synthetic
   pairs); scaled, 82% and 72%, with the same overall coverage and narrower near-term ranges.
-- README results regenerated with the current code (tuned, two seeds, 4-fold backtest): blend
-  MAE 0.511/0.509 with coverage 80%/83%, backtest 0.622 ± 0.094. Slightly above the previous
-  0.493, which the since-fixed leaks had flattered.
+- README results regenerated with the current code, weekday flags included (tuned, two seeds,
+  4-fold backtest): blend MAE 0.500/0.494 with coverage 81%/84%, backtest 0.615 ± 0.094,
+  winning every fold. About the previous 0.493, which the since-fixed leaks had flattered.
 - Training ~40% faster (51 → 31 s on the synthetic set): thumbnail statistics are remembered per
   file for the run instead of being decoded again for every split, augmented copy, blend choice
   and refit (20,000 decodes, 43% of the time). Results are unchanged.
