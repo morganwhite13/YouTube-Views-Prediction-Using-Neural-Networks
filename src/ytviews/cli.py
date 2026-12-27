@@ -1698,7 +1698,15 @@ def update(
         from .predictor import is_incompatible_save
 
         if not is_incompatible_save(exc):  # e.g. an optional package missing here: don't retrain
-            raise
+            hint = (
+                f" Install the missing package ({exc.name}); `ytviews doctor` lists the extras."
+                if isinstance(exc, ImportError) and getattr(exc, "name", None)
+                else ""
+            )
+            raise typer.BadParameter(
+                f"the model at {model} could not be loaded ({type(exc).__name__}: {exc}), and "
+                f"retraining wouldn't fix that, so it was left as it is.{hint}"
+            ) from exc
         unloadable = True
         typer.echo(f"the model at {model} could not be loaded ({type(exc).__name__}: {exc})")
         try:

@@ -483,3 +483,24 @@ def test_only_incompatible_saves_count_as_outdated():
     assert not is_incompatible_save(ImportError("onnxruntime"))
     assert not is_incompatible_save(MemoryError())
     assert not is_incompatible_save(ValueError("YTVIEWS_BACKEND must be torch or onnx"))
+
+
+def test_update_explains_a_missing_package_instead_of_retraining(trained, synthetic_db, tmp_path,
+                                                                 monkeypatch):  # fmt: skip
+    from ytviews import predictor
+
+    model = tmp_path / "model"
+    shutil.copytree(trained[0], model)
+    before = (model / "model.pt").read_bytes()
+
+    def missing(*a, **kw):
+        raise ModuleNotFoundError("No module named 'lightgbm'", name="lightgbm")
+
+    monkeypatch.setattr(predictor.Predictor, "load", classmethod(lambda c, *a, **k: missing()))
+    args = ["update", "--db", str(synthetic_db), "--model", str(model), "--no-fetch",
+            "--no-enrich", "--reports", str(tmp_path / "r")]  # fmt: skip
+    r = runner.invoke(app, args)
+    assert r.exit_code != 0
+    text = " ".join(r.output.replace("│", " ").split())  # the error box wraps lines
+    assert "Install the missing package (lightgbm)" in text and "Traceback" not in text
+    assert (model / "model.pt").read_bytes() == before  # untouched
