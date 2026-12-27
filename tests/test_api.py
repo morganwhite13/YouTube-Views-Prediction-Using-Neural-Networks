@@ -147,17 +147,15 @@ def test_thumbnail_tips_endpoint(client, tmp_path):
     assert client.post("/thumbnail-tips", json=VIDEO).status_code == 422
 
 
-def _age(folder, seconds=60):
-    """Back-date a saved model's files, as if the save finished a while ago."""
-    import os
-    import time
+@pytest.fixture
+def instant_settle(monkeypatch):
+    """New model files count as settled once seen by one request (normally 2 s of stillness)."""
+    import ytviews.api
 
-    for f in folder.iterdir():
-        t = time.time() - seconds
-        os.utime(f, (t, t))
+    monkeypatch.setattr(ytviews.api, "RELOAD_SETTLE_S", 0.0)
 
 
-def test_a_model_retrained_in_place_is_served_without_a_restart(trained, tmp_path):
+def test_a_model_retrained_in_place_is_served_without_a_restart(trained, tmp_path, instant_settle):
     import shutil
 
     import joblib
@@ -170,16 +168,15 @@ def test_a_model_retrained_in_place_is_served_without_a_restart(trained, tmp_pat
     gbm = joblib.load(model / "gbm.joblib")
     gbm["weight"] = 1.0 if gbm["weight"] != 1.0 else 0.0
     joblib.dump(gbm, model / "gbm.joblib")
-    # just written: the save may still be going, so the old model answers
+    # first sight of the new files: they may still be changing, so the old model answers
     assert client.post("/predict", json=VIDEO).json()["prediction"]["median"] == first
-    _age(model)
     assert client.post("/predict", json=VIDEO).json()["prediction"]["median"] != first
     shutil.rmtree(model)  # mid-swap: the folder is briefly gone
     assert client.post("/predict", json=VIDEO).status_code == 200  # still serves the last one
 
 
 def test_a_broken_retrain_keeps_the_working_model_and_is_loaded_once(
-    trained, tmp_path, monkeypatch
+    trained, tmp_path, monkeypatch, instant_settle
 ):
     import shutil
 
@@ -190,16 +187,17 @@ def test_a_broken_retrain_keeps_the_working_model_and_is_loaded_once(
     client = TestClient(create_app(model))
     assert client.post("/predict", json=VIDEO).status_code == 200
     (model / "model.pt").write_bytes(b"truncated")  # a retrain that died mid-write
-    _age(model)
     loads = []
     real = Predictor.load
     monkeypatch.setattr(Predictor, "load", lambda *a, **k: loads.append(1) or real(*a, **k))
-    for _ in range(3):
+    for _ in range(4):
         assert client.post("/predict", json=VIDEO).status_code == 200
     assert len(loads) == 1  # tried once, then remembered until the files change again
 
 
-def test_concurrent_requests_after_a_retrain_load_the_model_once(trained, tmp_path, monkeypatch):
+def test_requests_during_a_reload_are_answered_by_the_working_model(
+    trained, tmp_path, monkeypatch, instant_settle
+):
     import shutil
     import time
     from concurrent.futures import ThreadPoolExecutor
@@ -214,16 +212,40 @@ def test_concurrent_requests_after_a_retrain_load_the_model_once(trained, tmp_pa
     assert client.post("/predict", json=VIDEO).status_code == 200
     gbm = joblib.load(model / "gbm.joblib")
     joblib.dump(gbm, model / "gbm.joblib")  # retrained in place
-    _age(model)
+    assert client.post("/predict", json=VIDEO).status_code == 200  # new files seen
     loads = []
     real = Predictor.load
 
     def slow_load(*a, **k):
         loads.append(1)
-        time.sleep(0.3)  # long enough for every request to arrive while it runs
+        time.sleep(1.0)  # long enough for every request to arrive while it runs
         return real(*a, **k)
 
     monkeypatch.setattr(Predictor, "load", slow_load)
+
+    def timed(_):
+        t = time.monotonic()
+        code = client.post("/predict", json=VIDEO).status_code
+        return code, time.monotonic() - t
+
     with ThreadPoolExecutor(4) as pool:
-        codes = list(pool.map(lambda _: client.post("/predict", json=VIDEO).status_code, range(4)))
-    assert codes == [200] * 4 and len(loads) == 1
+        results = list(pool.map(timed, range(4)))
+    assert [code for code, _ in results] == [200] * 4 and len(loads) == 1
+    # one request did the load; the others didn't wait for it
+    assert sorted(t for _, t in results)[:3] < [0.9] * 3
+
+
+def test_the_model_fingerprint_sees_copies_that_keep_old_times_and_onnx_exports(tmp_path):
+    import os
+
+    from ytviews.predictor import model_stamp
+
+    (tmp_path / "model.pt").write_bytes(b"old")
+    before = model_stamp(tmp_path)
+    st = (tmp_path / "model.pt").stat()
+    (tmp_path / "model.pt").write_bytes(b"new")
+    os.utime(tmp_path / "model.pt", ns=(st.st_atime_ns, st.st_mtime_ns))  # like `rsync -a`
+    after_copy = model_stamp(tmp_path)
+    assert after_copy != before
+    (tmp_path / "network.onnx").write_bytes(b"graph")  # `ytviews export-onnx`
+    assert model_stamp(tmp_path) != after_copy

@@ -32,6 +32,7 @@ import logging
 import os
 import tempfile
 import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -43,12 +44,12 @@ from pydantic import BaseModel, Field, field_validator
 
 from . import __version__
 from .features import OutdatedModelError
-from .predictor import Predictor, VideoInput, model_changed_seconds_ago, model_stamp
+from .predictor import Predictor, VideoInput, model_stamp
 
 log = logging.getLogger(__name__)
 
-# A model saved in place writes its files one after another; a reload waits until none has
-# changed for this long, so it never loads new files mixed with old ones.
+# A model saved or copied in place changes its files one after another; a reload waits until
+# they have stayed the same for this long, so it never loads new files mixed with old ones.
 RELOAD_SETTLE_S = 2.0
 
 MAX_THUMBNAIL_BYTES = 2_000_000
@@ -228,7 +229,8 @@ def create_app(
             allow_methods=["GET", "POST"],
             allow_headers=["Content-Type", "X-API-Key"],
         )
-    # "p": the loaded Predictor, "stamp": its files' mtimes, "failed": a stamp that didn't load
+    # "p": the loaded Predictor, "stamp": its files' fingerprint, "failed": a fingerprint that
+    # didn't load, "pending"/"pending_since": new files being watched until they settle
     state: dict[str, Any] = {}
     lock = threading.Lock()
 
@@ -244,20 +246,37 @@ def create_app(
             "retrain it with `ytviews train` or `ytviews update`.",
         )
 
+    def unchanged(stamp: str) -> bool:
+        return stamp in (state.get("stamp"), state.get("failed"))
+
     def predictor() -> Predictor:
         """The model, reloaded when its files change, so one retrained in place (`ytviews
-        update`) is served without a restart. While a working model is loaded it stays in
-        service if the files are mid-save, or the new ones don't load."""
+        update`) is served without a restart. While a working model is loaded, requests never
+        wait: it answers while new files are still changing, while another request loads them,
+        and if they don't load."""
         stamp = model_stamp(model_path)
         cached = state.get("p")
-        if cached is not None and stamp in (state.get("stamp"), state.get("failed")):
-            return cached
-        with lock:  # one load at a time; another request may have done it meanwhile
-            cached = state.get("p")
-            if cached is not None and stamp in (state.get("stamp"), state.get("failed")):
+        if cached is not None:
+            if unchanged(stamp):
                 return cached
-            if cached is not None and model_changed_seconds_ago(model_path) < RELOAD_SETTLE_S:
-                return cached  # a save may still be writing its files: don't load a mix
+            now = time.monotonic()
+            if state.get("pending") != stamp:  # new files: wait until they stay the same
+                state.update(pending=stamp, pending_since=now)
+                return cached
+            if now - state["pending_since"] < RELOAD_SETTLE_S:
+                return cached
+            if not lock.acquire(blocking=False):
+                return cached  # another request is loading them
+        else:
+            lock.acquire()  # nothing to serve yet: wait for the first load
+        try:
+            stamp = model_stamp(model_path)  # re-read: the files may have changed meanwhile
+            cached = state.get("p")
+            if cached is not None and unchanged(stamp):
+                return cached
+            if cached is not None and stamp != state.get("pending"):  # changed again
+                state.update(pending=stamp, pending_since=time.monotonic())
+                return cached
             try:
                 loaded = Predictor.load(model_path)
                 if loaded.features.outdated:
@@ -272,8 +291,10 @@ def create_app(
                                 "previous model until they change again", exc)  # fmt: skip
                 state["failed"] = stamp
                 return cached
-            state.update(p=loaded, stamp=stamp, failed=None)
+            state.update(p=loaded, stamp=stamp, failed=None, pending=None)
             return loaded
+        finally:
+            lock.release()
 
     @api.get("/health")
     def health() -> dict:

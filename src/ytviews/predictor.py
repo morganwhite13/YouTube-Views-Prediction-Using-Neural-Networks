@@ -26,28 +26,21 @@ META_FILE = "meta.json"
 GBM_FILE = "gbm.joblib"
 
 
-def model_changed_seconds_ago(path: str | Path) -> float:
-    """Seconds since any of a saved model's files last changed (inf if there are none)."""
-    import time
-
-    def mtime(name: str) -> float | None:
-        try:
-            return (Path(path) / name).stat().st_mtime
-        except OSError:  # missing, or removed mid-swap
-            return None
-
-    mtimes = [t for n in (MODEL_FILE, FEATURES_FILE, META_FILE, GBM_FILE) if (t := mtime(n))]
-    return time.time() - max(mtimes) if mtimes else float("inf")
+# Every file a saved model is loaded from, the optional ONNX export included.
+_STAMPED_FILES = (MODEL_FILE, FEATURES_FILE, META_FILE, GBM_FILE,
+                  "network.onnx", "network.onnx.data", "network.json")  # fmt: skip
 
 
 def model_stamp(path: str | Path) -> str:
-    """The modification times of a saved model's files: it changes when the model is retrained
-    in place (``ytviews update``, ``train --out`` the same folder), so a server can reload."""
+    """A fingerprint of a saved model's files (modification and change times, sizes): it changes
+    whenever the model is retrained, exported or copied in place, so a server can reload. The
+    change time catches copies that keep the original modification times (``rsync -a``)."""
     stamps = []
-    for name in (MODEL_FILE, FEATURES_FILE, META_FILE, GBM_FILE):
+    for name in _STAMPED_FILES:
         try:
-            stamps.append(str((Path(path) / name).stat().st_mtime_ns))
-        except OSError:
+            st = (Path(path) / name).stat()
+            stamps.append(f"{st.st_mtime_ns}:{st.st_ctime_ns}:{st.st_size}")
+        except OSError:  # missing, or removed mid-swap
             stamps.append("-")
     return ".".join(stamps)
 
