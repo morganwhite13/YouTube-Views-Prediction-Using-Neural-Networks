@@ -120,7 +120,8 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   like weekday vs weekend. Over four seeds accuracy is unchanged (MAE 0.497 → 0.496) and the
   planted weekend effect is recovered twice as well in every seed (0.026 → 0.054 of 0.15 in log
   views), which the best-time, schedule and calendar tools rely on. Saved models need
-  retraining.
+  retraining: `ytviews update` now detects a model from an older feature set and retrains it
+  with its saved settings (with `--retrain never` it stops and says so).
 - Property-based tests (Hypothesis) fuzz predictions, age monotonicity, JSON round-trips,
   publish-time grids in every timezone, the API with random JSON, live forecasts (ordered,
   never below the views seen), explanations (effects add up to the prediction) and calendars

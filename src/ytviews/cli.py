@@ -1665,7 +1665,17 @@ def update(
         existing = Predictor.load(model)
     except FileNotFoundError:
         reason = reason or f"no model at {model}"
-    if existing is not None:
+    outdated = existing is not None and existing.features.outdated
+    if outdated:
+        # it can't predict at all, so neither the monitor nor the keep-better check can run
+        typer.echo("the model was trained by an older ytviews with different features")
+        if retrain == "never":
+            raise typer.BadParameter(
+                "the model must be retrained to work with this ytviews version; run without "
+                "--retrain never (its settings are reused) or with `ytviews train`"
+            )
+        reason = reason or "the model uses an older feature set"
+    elif existing is not None:
         if existing.target == "views":
             verdict = monitor(existing, df_all).verdict
             typer.echo(f"monitor: {verdict}")
@@ -1690,7 +1700,7 @@ def update(
 
             cfg = config_from_dict(old["train_config"])
         # With a model to replace, train next to it and swap only if the new one isn't worse.
-        gated = existing is not None and existing.target == "views" and keep_better
+        gated = existing is not None and not outdated and existing.target == "views" and keep_better
         target_dir = model.with_name(f".{model.name}-candidate") if gated else model
         if target_dir != model and target_dir.exists():
             shutil.rmtree(target_dir)

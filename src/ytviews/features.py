@@ -583,11 +583,16 @@ class FeatureBuilder:
                 )
         return notes
 
+    @property
+    def outdated(self) -> bool:
+        """True if fitted by an older ytviews with different features (it can't predict)."""
+        return getattr(self, "feature_names_", None) != NUMERIC_FEATURES
+
     def transform(self, df: pd.DataFrame, num: pd.DataFrame | None = None) -> dict[str, np.ndarray]:
         """Model inputs for ``df``; pass ``num`` (its :func:`numeric_frame`) if already built."""
         if not self.fitted:
             raise RuntimeError("FeatureBuilder must be fitted first")
-        if getattr(self, "feature_names_", None) != NUMERIC_FEATURES:
+        if self.outdated:
             raise RuntimeError(
                 "This model was trained with an older version of ytviews that used different "
                 "features. Retrain it with `ytviews train`."

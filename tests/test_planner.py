@@ -386,3 +386,22 @@ def test_plan_record_cli(trained, tmp_path):
     assert r.exit_code == 0 and "Recorded as plan 1" in r.output, r.output
     with VideoStore(db) as store:
         assert len(store.plans()) == 1
+
+
+def test_update_retrains_a_model_from_an_older_feature_set(trained, synthetic_db, tmp_path):
+    import joblib
+
+    model = tmp_path / "model"
+    shutil.copytree(trained[0], model)
+    fb = joblib.load(model / "features.joblib")
+    fb.feature_names_ = [c for c in fb.feature_names_ if not c.startswith("dow_")]  # as before
+    joblib.dump(fb, model / "features.joblib")
+    args = ["update", "--db", str(synthetic_db), "--model", str(model), "--no-fetch",
+            "--no-enrich", "--reports", str(tmp_path / "reports")]  # fmt: skip
+    r = runner.invoke(app, [*args, "--retrain", "never"])
+    assert r.exit_code != 0 and "must be retrained" in r.output
+    r = runner.invoke(app, [*args, "--retrain", "auto"])
+    assert r.exit_code == 0, r.output
+    assert "older feature set" in r.output
+    assert not joblib.load(model / "features.joblib").outdated
+    assert not (tmp_path / ".model-candidate").exists()
