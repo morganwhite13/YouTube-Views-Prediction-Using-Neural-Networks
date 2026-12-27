@@ -36,7 +36,8 @@ def test_collect_then_refresh(fake_youtube, tmp_path, monkeypatch):
     r = runner.invoke(app, ["refresh", "--db", db])
     assert r.exit_code == 0 and f"Refreshed {before['videos']} videos" in r.output, r.output
     with VideoStore(db) as store:
-        assert store.counts()["snapshots"] == 2 * before["snapshots"]
+        # one new snapshot per video (collect may have stored a video twice across a second)
+        assert store.counts()["snapshots"] == before["snapshots"] + before["videos"]
 
 
 def test_collect_stops_cleanly_when_the_quota_runs_out(fake_youtube, tmp_path, monkeypatch):
