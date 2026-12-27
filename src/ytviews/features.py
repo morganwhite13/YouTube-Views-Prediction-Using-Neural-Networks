@@ -312,15 +312,18 @@ def _bool(series: pd.Series) -> pd.Series:
 
 def _days_to_holiday(published: pd.Series) -> pd.Series:
     """Days from each (UTC) publish date to the nearest holiday in :data:`HOLIDAYS`."""
-    day = published.dt.tz_convert("UTC").dt.normalize().dt.tz_localize(None)
-    best = pd.Series(np.inf, index=published.index)
-    for offset in (-1, 0, 1):  # the nearest one may fall in the previous or next year
-        for month, dom in HOLIDAYS:
-            when = pd.to_datetime(
-                {"year": day.dt.year + offset, "month": month, "day": dom}, errors="coerce"
-            )
-            best = np.minimum(best, (when - day).dt.days.abs().astype(float))
-    return best.where(published.notna())
+    day = published.dt.tz_convert("UTC").dt.tz_localize(None).to_numpy("datetime64[D]")
+    out = np.full(len(day), np.nan)
+    valid = ~np.isnat(day)
+    years = day.astype("datetime64[Y]").astype(np.int64) + 1970
+    for year in np.unique(years[valid]):  # usually one or two: a few small array operations
+        # the nearest one may fall in the previous or next year
+        dates = np.array([f"{y:04d}-{m:02d}-{d:02d}" for y in (year - 1, year, year + 1)
+                          for m, d in HOLIDAYS], dtype="datetime64[D]")  # fmt: skip
+        rows = valid & (years == year)
+        gaps = np.abs(day[rows][:, None] - dates[None, :]).astype(np.int64)
+        out[rows] = gaps.min(axis=1)
+    return pd.Series(out, index=published.index)
 
 
 def numeric_frame(df: pd.DataFrame) -> pd.DataFrame:
@@ -550,7 +553,7 @@ class FeatureBuilder:
     def image_kind(self) -> str:
         return self.image_encoder_.kind if self.uses_thumbnails else "none"
 
-    def range_notes(self, df: pd.DataFrame) -> list[list[str]]:
+    def range_notes(self, df: pd.DataFrame, num: pd.DataFrame | None = None) -> list[list[str]]:
         """Per row, a note for each key input outside the range the model was trained on.
 
         The model still answers, but beyond its training data it can only extrapolate, and the
@@ -561,7 +564,7 @@ class FeatureBuilder:
         notes: list[list[str]] = [[] for _ in range(len(df))]
         if not ranges:
             return notes
-        num = numeric_frame(df)
+        num = numeric_frame(df) if num is None else num
         for col, (lo, hi) in ranges.items():
             label, fmt = RANGE_CHECKS[col]
             for i, value in enumerate(num[col].to_numpy()):
@@ -575,7 +578,8 @@ class FeatureBuilder:
                 )
         return notes
 
-    def transform(self, df: pd.DataFrame) -> dict[str, np.ndarray]:
+    def transform(self, df: pd.DataFrame, num: pd.DataFrame | None = None) -> dict[str, np.ndarray]:
+        """Model inputs for ``df``; pass ``num`` (its :func:`numeric_frame`) if already built."""
         if not self.fitted:
             raise RuntimeError("FeatureBuilder must be fitted first")
         if getattr(self, "feature_names_", None) != NUMERIC_FEATURES:
@@ -583,10 +587,13 @@ class FeatureBuilder:
                 "This model was trained with an older version of ytviews that used different "
                 "features. Retrain it with `ytviews train`."
             )
-        num = self._impute(numeric_frame(df))
-        num = ((num - self.means_) / self.stds_).clip(-8, 8)
+        filled = self._impute(numeric_frame(df) if num is None else num)
+        # plain numpy: the pandas equivalents cost more than the network on small batches
+        mean = self.means_.reindex(filled.columns).to_numpy(float)
+        std = self.stds_.reindex(filled.columns).to_numpy(float)
+        scaled = np.clip((filled.to_numpy(float) - mean) / std, -8, 8)
         cats = df["category_id"].astype(str).map(self.categories_).fillna(0).astype(np.int64)
-        out = {"numeric": num.to_numpy(np.float32), "category": cats.to_numpy()}
+        out = {"numeric": scaled.astype(np.float32), "category": cats.to_numpy()}
         for key, emb in self._encode_text(df).items():
             out[key] = self._standardise(key, emb)
         if self.uses_thumbnails:
@@ -607,12 +614,17 @@ class FeatureBuilder:
         return residual
 
     def _impute(self, num: pd.DataFrame) -> pd.DataFrame:
-        num = num.copy()
-        subs = num["log_subscribers"]
+        arr = num.to_numpy(float, copy=True)
+        cols = {c: i for i, c in enumerate(num.columns)}
+        subs = arr[:, cols["log_subscribers"]]
         for col, (intercept, slope) in getattr(self, "size_imputers_", {}).items():
-            missing = num[col].isna() & subs.notna()
-            num.loc[missing, col] = intercept + slope * subs[missing]
-        return num.fillna(self.medians_)
+            j = cols[col]
+            missing = np.isnan(arr[:, j]) & ~np.isnan(subs)
+            arr[missing, j] = intercept + slope * subs[missing]
+        medians = self.medians_.reindex(num.columns).to_numpy(float)
+        holes = np.isnan(arr)
+        arr[holes] = np.broadcast_to(medians, arr.shape)[holes]
+        return pd.DataFrame(arr, index=num.index, columns=num.columns)
 
     def _standardise(self, key: str, emb: np.ndarray) -> np.ndarray:
         mean, std = self.embed_stats_[key]

@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 
 from .blend import BlendedRegressor
-from .features import FeatureBuilder, history_from_recent
+from .features import FeatureBuilder, history_from_recent, numeric_frame
 
 if TYPE_CHECKING:
     from .train import NeuralRegressor
@@ -224,17 +224,18 @@ class Predictor:
         q = self.regressor.quantiles
         return q[-1] - q[0]
 
-    def predict_frame(self, df: pd.DataFrame) -> np.ndarray:
+    def predict_frame(self, df: pd.DataFrame, num: pd.DataFrame | None = None) -> np.ndarray:
         """Quantiles of *views* (not log) for each row of a prepared frame."""
-        q = self.regressor.predict_quantiles(self.features.transform(df))
+        q = self.regressor.predict_quantiles(self.features.transform(df, num))
         return np.expm1(q).clip(min=0)
 
     def predict(self, videos: VideoInput | list[VideoInput]) -> list[Prediction]:
         videos = [videos] if isinstance(videos, VideoInput) else videos
         df = pd.DataFrame([v.to_row() for v in videos])
-        q = self.predict_frame(df)
+        num = numeric_frame(df)  # built once, for the model and for the range notes
+        q = self.predict_frame(df, num)
         m = self.regressor.quantiles.index(0.5)
-        notes = self.features.range_notes(df)
+        notes = self.features.range_notes(df, num)
         return [
             Prediction(float(r[0]), float(r[m]), float(r[-1]), self.coverage, tuple(n))
             for r, n in zip(q, notes, strict=True)

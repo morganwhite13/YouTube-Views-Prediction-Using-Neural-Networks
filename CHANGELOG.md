@@ -104,6 +104,9 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - Tests are now guaranteed offline: a session fixture refuses any connection or DNS lookup
   beyond this machine (proxy variables cleared) and fails the test that tried. It caught
   `benchmark` reaching youtube.com from its CLI test; `benchmark` gains `--no-enrich`.
+- Faster predictions: a single prediction 90 → 26 ms and `plan` 1.45 → 0.50 s, with identical
+  results. The holiday feature is vectorised, the numeric features are built once per call
+  (they were built again for the range notes), and scaling/imputation run in numpy.
 - Property-based tests (Hypothesis) fuzz predictions, age monotonicity, JSON round-trips,
   publish-time grids in every timezone and the API with random JSON.
 - Data: a legacy import no longer overwrites fresher rows; `refresh` saves after each batch so
