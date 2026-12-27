@@ -138,3 +138,39 @@ def test_main_reports_an_outdated_model_in_one_line(trained, tmp_path, monkeypat
     assert exit_info.value.code == 1
     err = capsys.readouterr().err
     assert "older version of ytviews" in err and "Traceback" not in err
+
+
+def test_train_cli_uses_a_tuned_config_with_flags_winning(synthetic_db, tmp_path):
+    import json
+
+    from typer.testing import CliRunner
+
+    from ytviews.cli import app
+
+    cfg = tmp_path / "tuned.json"
+    cfg.write_text(json.dumps({"epochs": 20, "patience": 4, "hidden": 32, "ensemble": 3,
+                               "tuned_with": {"split": "channel", "test_size": 0.2}}))  # fmt: skip
+    out = tmp_path / "model"
+    r = CliRunner().invoke(app, [
+        "train", "--db", str(synthetic_db), "--out", str(out), "--encoder", "tfidf",
+        "--image-encoder", "none", "--config", str(cfg), "--ensemble", "1", "--no-baselines",
+        "--no-refit",
+    ])  # fmt: skip
+    assert r.exit_code == 0, r.output
+    assert "was tuned with split=channel" in r.output  # tuned on another split: warned
+    assert "Model saved to" in r.output and "MAE" in r.output
+    used = json.loads((out / "meta.json").read_text())["train_config"]
+    assert used["ensemble"] == 1  # the flag wins over the file
+    assert used["hidden"] == 32 and used["epochs"] == 20  # the file's other values are kept
+
+
+def test_train_cli_refuses_a_tiny_database(tmp_path):
+    from typer.testing import CliRunner
+
+    from ytviews.cli import app
+    from ytviews.store import VideoStore
+
+    db = tmp_path / "empty.db"
+    VideoStore(db).close()
+    r = CliRunner().invoke(app, ["train", "--db", str(db), "--out", str(tmp_path / "m")])
+    assert r.exit_code != 0 and "collect more data first" in r.output
