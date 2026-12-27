@@ -27,3 +27,24 @@ def test_monitor_accepts_naive_dates(trained, synthetic_df):
     assert result.since.tzinfo is not None
     assert result.n_videos == synthetic_df["video_id"].nunique()
     assert isinstance(result.weekly, pd.DataFrame)
+
+
+def test_monitor_verdicts_cover_every_case():
+    import pandas as pd
+
+    from ytviews.monitor import DEGRADED_RATIO, MonitorResult
+
+    weekly = pd.DataFrame(columns=["week", "n", "mae_log"])
+    since = pd.Timestamp("2030-01-01", tz="UTC")
+    ref = {"mae_log": 0.5}
+
+    def verdict(n=100, live=0.5, reference=ref, in_sample=False):
+        live = None if live is None else {"mae_log": live}
+        return MonitorResult(since, n, live, reference, weekly, in_sample).verdict
+
+    assert verdict(n=0, live=None) == "no new videos yet"
+    assert verdict(reference=None).startswith("no training-time reference")
+    assert verdict(in_sample=True).startswith("not a fair test")
+    assert verdict(n=10, live=5.0).startswith("too few new videos (10)")  # not "degraded"
+    assert verdict(live=0.5 * DEGRADED_RATIO * 1.01).startswith("degraded")
+    assert verdict(live=0.5 * DEGRADED_RATIO * 0.99).startswith("healthy")
