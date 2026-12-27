@@ -59,16 +59,26 @@ class TfidfSvdEncoder:
                 max_features=50_000,
             ),
         )
-        matrix = self._vectorizer.fit_transform(texts)
+        try:
+            matrix = self._vectorizer.fit_transform(texts)
+        except ValueError:  # no tokens at all (e.g. every description empty, as with Shorts)
+            self._vectorizer, self._svd = None, None
+            self._constant = True  # nothing to learn from: one all-zero column
+            return self
+        self._constant = False
         n_components = max(1, min(self.dim, matrix.shape[1] - 1, matrix.shape[0] - 1))
         self._svd = TruncatedSVD(n_components=n_components, random_state=0).fit(matrix)
         return self
 
     @property
     def output_dim(self) -> int:
+        if getattr(self, "_constant", False):
+            return 1
         return self._svd.n_components if self._svd is not None else self.dim
 
     def transform(self, texts: list[str]) -> np.ndarray:
+        if getattr(self, "_constant", False):
+            return np.zeros((len(texts), 1), dtype=np.float32)
         if self._svd is None:
             raise RuntimeError("encoder must be fitted first")
         out = self._svd.transform(self._vectorizer.transform([t.lower() for t in texts]))

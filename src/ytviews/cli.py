@@ -1494,7 +1494,9 @@ def digest(
 @app.command()
 def tune(
     db: DbOpt = settings.db_path,
-    trials: int = 20,
+    trials: Annotated[
+        int, typer.Option(min=1, help="Configurations to try (the first is the current one).")
+    ] = 20,
     split: Annotated[str, typer.Option(help="time | channel | random")] = "time",
     test_size: Annotated[
         float, typer.Option(help="The test share `train` will use; tuning never touches it.")

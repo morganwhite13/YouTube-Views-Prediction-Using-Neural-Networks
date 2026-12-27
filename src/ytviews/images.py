@@ -217,11 +217,26 @@ class ImageStatsEncoder:
                 )
             from .cache import cached_encode, file_key
 
-            keys = [file_key(paths[i]) or f"unreadable:{i}" for i in present]
-            out[present, STATS_DIM:] = cached_encode(
-                FACE_CACHE_NAMESPACE, keys, [paths[i] for i in present],
-                lambda batch: np.stack([face_stats(_open(p)) for p in batch]), FACE_DIM,
-            )  # fmt: skip
+            # A file that vanished since its statistics were remembered (re-downloaded mid-run)
+            # has no key: count it as missing rather than caching faces under a made-up key.
+            keys = {i: file_key(paths[i]) for i in present}
+            gone = [i for i, k in keys.items() if k is None]
+            out[gone] = 0.0
+            missing[gone] = True
+            present = [i for i in present if keys[i] is not None]
+
+            def encode(batch: list[Any]) -> np.ndarray:
+                images = [_open(p) for p in batch]
+                return np.stack([
+                    face_stats(img) if img is not None else np.zeros(FACE_DIM, np.float32)
+                    for img in images
+                ])  # fmt: skip
+
+            if present:
+                out[present, STATS_DIM:] = cached_encode(
+                    FACE_CACHE_NAMESPACE, [keys[i] for i in present], [paths[i] for i in present],
+                    encode, FACE_DIM,
+                )  # fmt: skip
         return out, missing
 
 

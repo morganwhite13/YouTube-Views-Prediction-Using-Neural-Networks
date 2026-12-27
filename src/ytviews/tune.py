@@ -57,6 +57,8 @@ def tune(
 ) -> tuple[TrainConfig, pd.DataFrame]:
     final_ensemble = (base or TrainConfig()).ensemble  # trials use a small ensemble
     base = replace(base or TrainConfig(), ensemble=ensemble)
+    if n_trials < 1:
+        raise ValueError("n_trials must be at least 1")
     df = add_channel_history(df).reset_index(drop=True)
     # the outer test set is never used; it must match `train --test-size`, or tuning would
     # score on rows that training later tests on
@@ -93,7 +95,9 @@ def tune(
     best_params = {k: trials.iloc[0][k] for k in SEARCH_SPACE}
     best_cfg = replace(
         base,
-        **{k: type(getattr(base, k))(v) for k, v in best_params.items()},
+        # cast by the field's declared kind (the defaults'), not the base's value: a base read
+        # from JSON may hold `"weight_decay": 0`, and int() would truncate a tuned 0.003 to 0
+        **{k: type(getattr(TrainConfig(), k))(v) for k, v in best_params.items()},
         ensemble=final_ensemble,
     )
     return best_cfg, trials

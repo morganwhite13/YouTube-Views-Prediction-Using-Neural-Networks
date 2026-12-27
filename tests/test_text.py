@@ -92,3 +92,18 @@ def test_multilingual_encoder_uses_the_multilingual_model(monkeypatch, tmp_path)
     assert enc.model_name == text.MULTILINGUAL_SBERT_MODEL and names == [enc.model_name]
     assert enc.transform(["hola", "bonjour"]).shape == (2, 2)
     text._MODEL_CACHE.clear()
+
+
+def test_tfidf_encoder_with_no_tokens_gives_a_constant_column():
+    enc = text.TfidfSvdEncoder().fit([""] * 60)  # every description empty, as on a Shorts channel
+    assert enc.output_dim == 1
+    assert (enc.transform(["anything", ""]) == 0).all()
+
+
+def test_features_fit_when_every_description_is_empty(synthetic_df):
+    from ytviews.features import FeatureBuilder
+
+    df = synthetic_df.assign(description="", tags="")
+    fb = FeatureBuilder(text_encoder="tfidf", image_encoder="none").fit(df)
+    x = fb.transform(df.head(5))
+    assert all(v.shape[0] == 5 for v in (x.values() if isinstance(x, dict) else [x]))

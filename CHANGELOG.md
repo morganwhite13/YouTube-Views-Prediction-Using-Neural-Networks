@@ -168,6 +168,11 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   latest fetch, not the estimate at its last upload (out of date for a channel that grew since);
   the "when to publish next" grid predicts with that count too. The publish-time heatmap keeps
   24 columns on daylight-saving days, and `schedule` reads the clock once.
+- Training no longer crashes when every description is empty (common on Shorts channels): the
+  TF-IDF encoder falls back to a constant column. `tune` rejects `--trials 0` up front and casts
+  tuned values by their declared type (a base config with `"weight_decay": 0` kept 0). Face
+  features count a thumbnail that vanished mid-run as missing instead of caching it under a
+  made-up key.
 
 **Packaging**
 - ONNX backend: `ytviews export-onnx` exports the network ensemble; `Predictor.load(...,

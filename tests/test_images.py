@@ -153,3 +153,23 @@ def test_image_stats_are_remembered_until_the_file_changes(tmp_path):
         assert calls and not np.allclose(changed[0], first[0])
     finally:
         images.image_stats = real
+
+
+def test_a_thumbnail_gone_since_its_stats_were_remembered_counts_as_missing(monkeypatch, tmp_path):
+    import ytviews.cache
+    import ytviews.images as images
+
+    if not images.faces_available():
+        pytest.skip("needs OpenCV")
+    monkeypatch.setenv("YTVIEWS_CACHE_DIR", str(tmp_path / "cache"))
+    kept, gone = tmp_path / "a.jpg", tmp_path / "b.jpg"
+    render_thumbnail(1.0, 0.5, 0, kept)
+    render_thumbnail(0.5, 0.2, 1, gone)
+    enc = images.ImageStatsEncoder(faces=True)
+    enc.transform([str(kept), str(gone)])  # statistics remembered for both
+    real_key = ytviews.cache.file_key
+    monkeypatch.setattr(
+        ytviews.cache, "file_key", lambda p: None if p == str(gone) else real_key(p)
+    )
+    out, missing = enc.transform([str(kept), str(gone)])  # used to raise in face_stats(None)
+    assert list(missing) == [False, True] and not out[1].any()
