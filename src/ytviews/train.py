@@ -14,6 +14,7 @@ from sklearn.model_selection import GroupShuffleSplit
 
 from .blend import BlendedRegressor  # noqa: F401  (moved; imported from here before)
 from .features import NUMERIC_FEATURES
+from .intervals import check_quantiles, widen
 from .model import ViewsNet, pinball_loss
 
 
@@ -35,6 +36,9 @@ class TrainConfig:
     growth_head: bool = True  # age enters only through a monotone growth curve
     launch_curve: bool = True  # add a launch term to the growth curve (needs age_stats)
     quantiles: tuple[float, ...] = field(default=(0.1, 0.5, 0.9))
+
+    def __post_init__(self) -> None:
+        self.quantiles = check_quantiles(self.quantiles)
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -174,6 +178,11 @@ class NeuralRegressor:
                 best = (val_loss, epoch, copy.deepcopy(model.state_dict()))
             elif epoch - best[1] >= cfg.patience:
                 break
+        if best[2] is None:  # every validation loss was NaN: NaN inputs, or training diverged
+            raise ValueError(
+                "training never reached a finite validation loss (check the data for NaN or "
+                "infinite values, or lower the learning rate)"
+            )
         model.load_state_dict(best[2])
         model.eval()
         with torch.no_grad():
@@ -191,9 +200,7 @@ class NeuralRegressor:
         x = _to_tensors(inputs)
         q = np.mean([self._predict_member(m, x) for m in self.members], axis=0)
         if calibrated:
-            m = self.quantiles.index(0.5)
-            q[:, 0] = np.minimum(q[:, 0] - self.interval_offset, q[:, m])
-            q[:, -1] = np.maximum(q[:, -1] + self.interval_offset, q[:, m])
+            widen(q, self.quantiles.index(0.5), self.interval_offset)
         return q
 
     def predict(self, inputs: dict[str, np.ndarray]) -> np.ndarray:

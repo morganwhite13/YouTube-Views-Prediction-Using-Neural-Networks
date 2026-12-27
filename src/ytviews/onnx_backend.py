@@ -21,6 +21,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from .intervals import widen
+
 ONNX_FILE = "network.onnx"
 ONNX_META_FILE = "network.json"
 
@@ -112,8 +114,7 @@ class OnnxNetwork:
         q = self.session.run(None, feed)[0].astype(np.float64) * self.y_std + self.y_mean
         if calibrated:
             m = self.quantiles.index(0.5)
-            q[:, 0] = np.minimum(q[:, 0] - self.interval_offset, q[:, m])
-            q[:, -1] = np.maximum(q[:, -1] + self.interval_offset, q[:, m])
+            widen(q, m, self.interval_offset)
         return q
 
     def predict(self, inputs: dict[str, np.ndarray]) -> np.ndarray:

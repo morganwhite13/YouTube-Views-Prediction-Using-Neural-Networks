@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from .features import NUMERIC_FEATURES
+from .intervals import widen
 
 if TYPE_CHECKING:
     from .train import NeuralRegressor, TrainConfig
@@ -74,8 +75,7 @@ class BlendedRegressor:
             return out
         q = q + (blended - q[:, m])[:, None]
         if calibrated and self.interval_adjust:
-            q[:, 0] = np.minimum(q[:, 0] - self.interval_adjust, q[:, m])
-            q[:, -1] = np.maximum(q[:, -1] + self.interval_adjust, q[:, m])
+            widen(q, m, self.interval_adjust)
         return q
 
     def predict(self, inputs: dict[str, np.ndarray]) -> np.ndarray:

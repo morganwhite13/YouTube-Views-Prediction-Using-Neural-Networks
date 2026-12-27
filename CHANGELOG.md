@@ -181,6 +181,10 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - OCR honours `YTVIEWS_CACHE=0`, and a thumbnail the OCR engine chokes on counts as unreadable
   instead of stopping the run. A cached embedding of the wrong length (a model swapped under the
   same name) is re-encoded instead of crashing.
+- Quantile settings are checked up front (increasing, with 0.5 and one on each side; calibration
+  widens the outer two, so `(0.5, 0.9)` used to shift the median itself), and calibration keeps
+  any number of quantiles ordered. A training run whose validation loss is never finite (NaN in
+  the data, divergence) stops with a clear message instead of a TypeError.
 
 **Packaging**
 - ONNX backend: `ytviews export-onnx` exports the network ensemble; `Predictor.load(...,
