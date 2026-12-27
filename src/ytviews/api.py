@@ -224,18 +224,21 @@ def create_app(
     def predictor() -> Predictor:
         if "p" not in state:
             try:
-                state["p"] = Predictor.load(model_path)
+                loaded = Predictor.load(model_path)
             except FileNotFoundError as exc:
                 # the exception names the model path on the server; don't send that
                 raise HTTPException(
                     503, "No trained model is available; train one with `ytviews train`."
                 ) from exc
-        if state["p"].features.outdated:  # it would fail on every request with a bare 500
-            raise HTTPException(
-                503,
-                "The model was trained by an older ytviews version with different features; "
-                "retrain it with `ytviews train` or `ytviews update`.",
-            )
+            # Not cached: it would fail every request with a bare 500, and once it is retrained
+            # in place the next request should load the new one without a server restart.
+            if loaded.features.outdated:
+                raise HTTPException(
+                    503,
+                    "The model was trained by an older ytviews version with different features; "
+                    "retrain it with `ytviews train` or `ytviews update`.",
+                )
+            state["p"] = loaded
         return state["p"]
 
     @api.get("/health")
