@@ -220,7 +220,8 @@ docker run -p 8000:8000 -v "$PWD/models:/app/models" ytviews
 ```
 
 Endpoints: `/plan`, `/thumbnail-tips`, `/predict`, `/compare`, `/explain`, `/suggest`, `/track`, `/publish-times`,
-`/model`, `/health`.
+`/model`, `/health`. The server picks up a model retrained in place (`ytviews update`) on the next request, without
+a restart.
 
 Before exposing the API beyond your own machine (the Docker image listens on all interfaces):
 

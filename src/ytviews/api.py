@@ -33,14 +33,14 @@ import tempfile
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Security
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field, field_validator
 
 from . import __version__
-from .predictor import Predictor, VideoInput
+from .predictor import Predictor, VideoInput, model_stamp
 
 MAX_THUMBNAIL_BYTES = 2_000_000
 # A small, highly compressible PNG can declare an enormous image that is only decoded
@@ -219,27 +219,35 @@ def create_app(
             allow_methods=["GET", "POST"],
             allow_headers=["Content-Type", "X-API-Key"],
         )
-    state: dict[str, Predictor] = {}
+    state: dict[str, Any] = {}  # "p": the loaded Predictor, "stamp": its files' mtimes
 
     def predictor() -> Predictor:
-        if "p" not in state:
-            try:
-                loaded = Predictor.load(model_path)
-            except FileNotFoundError as exc:
+        # Reloaded when the files change, so a model retrained in place (`ytviews update`) is
+        # served without a restart.
+        stamp = model_stamp(model_path)
+        cached = state.get("p")
+        if cached is not None and state.get("stamp") == stamp:
+            return cached
+        try:
+            loaded = Predictor.load(model_path)
+        except Exception as exc:  # noqa: BLE001
+            if cached is not None:  # mid-swap or half-written: keep serving the working one
+                return cached
+            if isinstance(exc, FileNotFoundError):
                 # the exception names the model path on the server; don't send that
                 raise HTTPException(
                     503, "No trained model is available; train one with `ytviews train`."
                 ) from exc
-            # Not cached: it would fail every request with a bare 500, and once it is retrained
-            # in place the next request should load the new one without a server restart.
-            if loaded.features.outdated:
-                raise HTTPException(
-                    503,
-                    "The model was trained by an older ytviews version with different features; "
-                    "retrain it with `ytviews train` or `ytviews update`.",
-                )
-            state["p"] = loaded
-        return state["p"]
+            raise
+        # Not cached: it would fail every request with a bare 500.
+        if loaded.features.outdated:
+            raise HTTPException(
+                503,
+                "The model was trained by an older ytviews version with different features; "
+                "retrain it with `ytviews train` or `ytviews update`.",
+            )
+        state.update(p=loaded, stamp=stamp)
+        return loaded
 
     @api.get("/health")
     def health() -> dict:

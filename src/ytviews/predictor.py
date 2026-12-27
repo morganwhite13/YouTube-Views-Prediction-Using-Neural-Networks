@@ -26,6 +26,18 @@ META_FILE = "meta.json"
 GBM_FILE = "gbm.joblib"
 
 
+def model_stamp(path: str | Path) -> str:
+    """The modification times of a saved model's files: it changes when the model is retrained
+    in place (``ytviews update``, ``train --out`` the same folder), so a server can reload."""
+    stamps = []
+    for name in (MODEL_FILE, FEATURES_FILE, META_FILE, GBM_FILE):
+        try:
+            stamps.append(str((Path(path) / name).stat().st_mtime_ns))
+        except OSError:
+            stamps.append("-")
+    return ".".join(stamps)
+
+
 def _torch_installed() -> bool:
     import importlib.util
 

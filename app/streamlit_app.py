@@ -12,7 +12,7 @@ import streamlit as st
 from ytviews.categories import CATEGORY_NAMES
 from ytviews.drafts import delete_draft, load_drafts, range_sentence, save_draft
 from ytviews.evaluate import OURS_NAME
-from ytviews.predictor import Predictor, VideoInput
+from ytviews.predictor import Predictor, VideoInput, model_stamp
 
 st.set_page_config(page_title="ytviews - YouTube view predictor", page_icon="📈", layout="wide")
 
@@ -27,11 +27,7 @@ def fmt(n: float) -> str:
 def _model_key(path: str) -> str:
     """The model path plus its files' modification times, so a model retrained in place
     (`ytviews update`, `train --out` the same folder) is reloaded instead of served stale."""
-    stamps = []
-    for name in ("model.pt", "meta.json", "gbm.joblib"):
-        f = Path(path) / name
-        stamps.append(str(f.stat().st_mtime_ns) if f.exists() else "-")
-    return f"{path}::{'.'.join(stamps)}"
+    return f"{path}::{model_stamp(path)}"
 
 
 @st.cache_resource

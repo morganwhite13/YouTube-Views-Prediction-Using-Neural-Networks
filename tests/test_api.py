@@ -145,3 +145,21 @@ def test_thumbnail_tips_endpoint(client, tmp_path):
     if out["best_edit"] != "original":
         assert base64.b64decode(out["best_image_base64"])[:2] == b"\xff\xd8"  # a JPEG
     assert client.post("/thumbnail-tips", json=VIDEO).status_code == 422
+
+
+def test_a_model_retrained_in_place_is_served_without_a_restart(trained, tmp_path):
+    import shutil
+
+    import joblib
+
+    model = tmp_path / "m"
+    shutil.copytree(trained[0], model)
+    client = TestClient(create_app(model))
+    first = client.post("/predict", json=VIDEO).json()["prediction"]["median"]
+    # "retrain": same files, but the blend now trusts the network fully
+    gbm = joblib.load(model / "gbm.joblib")
+    gbm["weight"] = 1.0 if gbm["weight"] != 1.0 else 0.0
+    joblib.dump(gbm, model / "gbm.joblib")
+    assert client.post("/predict", json=VIDEO).json()["prediction"]["median"] != first
+    shutil.rmtree(model)  # mid-swap: the folder is briefly gone
+    assert client.post("/predict", json=VIDEO).status_code == 200  # still serves the last one

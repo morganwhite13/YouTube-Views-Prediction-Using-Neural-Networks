@@ -122,6 +122,9 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   views), which the best-time, schedule and calendar tools rely on. Saved models need
   retraining: `ytviews update` now detects a model from an older feature set and retrains it
   with its saved settings (with `--retrain never` it stops and says so).
+- The HTTP API reloads the model when its files change, so `ytviews update` takes effect without
+  a restart (mid-swap it keeps serving the last working model). An outdated model gets a clear
+  503, the app and the CLI a clear message, instead of a traceback per request.
 - Property-based tests (Hypothesis) fuzz predictions, age monotonicity, JSON round-trips,
   publish-time grids in every timezone, the API with random JSON, live forecasts (ordered,
   never below the views seen), explanations (effects add up to the prediction) and calendars
