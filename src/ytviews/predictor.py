@@ -31,6 +31,18 @@ _STAMPED_FILES = (MODEL_FILE, FEATURES_FILE, META_FILE, GBM_FILE,
                   "network.onnx", "network.onnx.data", "network.json")  # fmt: skip
 
 
+def model_is_outdated(path: str | Path) -> bool:
+    """True if the model at ``path`` was saved by an older ytviews with a different feature set
+    (it can't predict until retrained). Only reads its feature builder, not the network."""
+    import joblib
+
+    try:
+        features = joblib.load(Path(path) / FEATURES_FILE)
+    except Exception:  # noqa: BLE001 - missing or unreadable: not this check's to report
+        return False
+    return bool(getattr(features, "outdated", False))
+
+
 def model_files_age(path: str | Path) -> float | None:
     """Seconds since any of a saved model's files was last written, copied or touched (None if
     there are none). Negative when a file's time is in the future (clock skew)."""

@@ -1200,8 +1200,13 @@ def doctor(
         line(None, f"no database at {db} yet: run `ytviews collect` (or `ytviews demo`)")
 
     if (model / "meta.json").exists():
+        from .predictor import model_is_outdated
+
         meta = json.loads((model / "meta.json").read_text())
         synthetic = meta.get("dataset", {}).get("synthetic")
+        if model_is_outdated(model):
+            line(False, f"model {model} was trained by an older ytviews with different features: "
+                        "retrain it with `ytviews update` (keeps its settings)")  # fmt: skip
         line(not synthetic or None,
              f"model {model}: trained {meta['created_at'][:10]} on "
              f"{meta['dataset']['videos']} videos, text={meta.get('text_encoder')}, "
@@ -1221,6 +1226,7 @@ def models(
 ) -> None:
     """Compare trained models side by side."""
     from .evaluate import OURS_NAME
+    from .predictor import model_is_outdated
 
     rows = []
     for meta_path in sorted(directory.glob("*/meta.json")):
@@ -1229,9 +1235,10 @@ def models(
             "neural net (ours)", {}
         )
         gbm = meta.get("metrics", {}).get("lightgbm (all features)", {})
+        outdated = model_is_outdated(meta_path.parent)
         rows.append(
             {
-                "model": meta_path.parent.name,
+                "model": meta_path.parent.name + (" (retrain)" if outdated else ""),
                 "created": meta.get("created_at", "")[:10],
                 "videos": meta.get("dataset", {}).get("videos"),
                 "data": "synthetic" if meta.get("dataset", {}).get("synthetic") else "real",
@@ -1251,6 +1258,9 @@ def models(
     table = pd.DataFrame(rows).sort_values("MAE")
     typer.echo(table.to_string(index=False, float_format=lambda v: f"{v:.3f}"))
     typer.echo("\nMAE is on the log scale (lower is better); compare models only on the same data.")
+    if table["model"].str.endswith(" (retrain)").any():
+        typer.echo("(retrain): saved by an older ytviews with different features; it can't "
+                   "predict until retrained with `ytviews update --model <folder>`.")  # fmt: skip
 
 
 @app.command()

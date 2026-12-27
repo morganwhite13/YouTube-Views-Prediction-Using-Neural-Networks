@@ -226,3 +226,24 @@ def test_compare_thumbnails_and_channel_report_cli(trained, synthetic_db, synthe
     assert r.exit_code != 0
     r = cli.invoke(app, [*base, "--channel-id", channel, "--timezone", "Mars/Base"])
     assert r.exit_code != 0
+
+
+def test_doctor_and_models_flag_a_model_that_needs_retraining(trained, tmp_path):
+    import shutil
+
+    import joblib
+
+    root = tmp_path / "models"
+    shutil.copytree(trained[0], root / "old")
+    shutil.copytree(trained[0], root / "new")
+    fb = joblib.load(root / "old" / "features.joblib")
+    fb.feature_names_ = [c for c in fb.feature_names_ if not c.startswith("dow_")]  # as before
+    joblib.dump(fb, root / "old" / "features.joblib")
+
+    r = runner.invoke(app, ["models", str(root)])
+    assert r.exit_code == 0, r.output
+    assert "old (retrain)" in r.output and "new (retrain)" not in r.output
+    r = runner.invoke(app, ["doctor", "--model", str(root / "old"), "--db", str(tmp_path / "x.db")])
+    assert r.exit_code == 1 and "[FAIL] model" in r.output and "ytviews update" in r.output
+    r = runner.invoke(app, ["doctor", "--model", str(root / "new"), "--db", str(tmp_path / "x.db")])
+    assert "older ytviews" not in r.output

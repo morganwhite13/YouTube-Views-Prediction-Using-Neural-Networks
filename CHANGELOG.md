@@ -121,7 +121,8 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   planted weekend effect is recovered twice as well in every seed (0.026 → 0.054 of 0.15 in log
   views), which the best-time, schedule and calendar tools rely on. Saved models need
   retraining: `ytviews update` now detects a model from an older feature set and retrains it
-  with its saved settings (with `--retrain never` it stops and says so).
+  with its saved settings (with `--retrain never` it stops and says so). `ytviews doctor` fails
+  on such a model and `ytviews models` marks it "(retrain)".
 - The HTTP API reloads the model when its files change, so `ytviews update` takes effect without
   a restart. New files are loaded at once if they were finished more than 2 s ago, otherwise
   once they have stayed the same for 2 s (so never half-saved, even when copied with
