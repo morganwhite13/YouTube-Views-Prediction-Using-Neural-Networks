@@ -212,6 +212,9 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   data repeats them for every snapshot and augmented copy). On the bundled synthetic database
   (6,022 rows, 1,402 distinct titles) encoding goes from 0.84 s to 0.05 s a pass, and a
   training run encodes about 30 times; predictions are bit-identical.
+- README (and the docs home page): a Troubleshooting section mapping the messages users see
+  (outdated or unloadable model, quota, unknown Shorts, a kept-aside drafts file, no Claude key)
+  to what they mean and what to do.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

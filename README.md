@@ -501,6 +501,21 @@ pytest            # ~1 min, fully offline (the Claude API and YouTube API are fa
 ruff check . && ruff format --check .
 ```
 
+## Troubleshooting
+
+Start with `ytviews doctor`: it checks the installed extras, the database and the model, and
+says what to do about each problem. The usual messages:
+
+| You see | What it means | What to do |
+|---|---|---|
+| "trained by an older ytviews with different features" (CLI, app, or a 503 from the API) | The model's feature set changed in an upgrade, so it can't predict | `ytviews update` retrains it with its saved settings and swaps it in when done |
+| "the model ... could not be loaded" from `update` | Either the model came from an incompatible ytviews (then `update` retrains it), or a package it needs is missing here | For a missing package, install the extra the error names, e.g. `pip install 'ytviews[gbm]'` for LightGBM; `update` never retrains over a model just because of that |
+| "Local quota budget of ... units reached" | Collection stopped at `--quota-budget` (9,000 by default), before YouTube's 10,000-unit daily limit | Carry on tomorrow; already-collected channels are skipped (`--skip-fresh-days`). Raise the budget only if nothing else uses your key's quota |
+| "YouTube API daily quota exhausted" | YouTube's own daily limit is spent (a search page costs 100 units) | Wait until it resets (midnight Pacific time) |
+| Many videos "unknown" in `ytviews shorts` | youtube.com redirected somewhere other than a video page, such as the cookie-consent page some regions get | Run it from another network later; only unknown videos are re-checked (`--recheck` re-checks all) |
+| A `drafts.json.corrupt-<time>` file next to your drafts | The drafts file couldn't be parsed when the app saved, so it was kept aside instead of overwritten | Open it to recover what you need; the app carries on with a fresh file |
+| Title ideas but none from Claude, with a warning | `suggest --llm` couldn't reach the API or found no key | Set `ANTHROPIC_API_KEY` (and `pip install 'ytviews[llm]'`) |
+
 ## Limitations and next steps
 
 * **Selection bias:** API sampling over-represents active, discoverable channels. Use
