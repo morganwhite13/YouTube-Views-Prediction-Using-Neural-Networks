@@ -110,6 +110,9 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - The early-views forecast's range now widens with how far ahead it reaches. One fixed width
   covered 91% of outcomes a short way ahead but 57% at the longest horizons (held-out synthetic
   pairs); scaled, 82% and 72%, with the same overall coverage and narrower near-term ranges.
+- README results regenerated with the current code (tuned, two seeds, 4-fold backtest): blend
+  MAE 0.511/0.509 with coverage 80%/83%, backtest 0.622 ± 0.094. Slightly above the previous
+  0.493, which the since-fixed leaks had flattered.
 - Property-based tests (Hypothesis) fuzz predictions, age monotonicity, JSON round-trips,
   publish-time grids in every timezone and the API with random JSON.
 - Data: a legacy import no longer overwrites fresher rows; `refresh` saves after each batch so
