@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from itertools import combinations
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -56,6 +55,24 @@ def _baseline_inputs(predictor: Predictor, x: dict[str, np.ndarray]) -> dict[str
     return base
 
 
+def shapley_values(value: np.ndarray, n: int) -> np.ndarray:
+    """Exact Shapley values from ``value[m]``, the outcome of coalition bitmask ``m`` (2^n rows).
+
+    Each player's value is the weighted sum of its marginal contributions over every coalition
+    that contains it, ``|S|! (n-|S|-1)! / n!`` for the coalition S it joins; vectorised over
+    coalitions, since row ``m`` and row ``m - 2^i`` differ only in player ``i``.
+    """
+    rows = np.arange(2**n)
+    size = np.array([bin(m).count("1") for m in rows])  # coalition size, player included
+    weight = np.array([math.factorial(k - 1) * math.factorial(n - k) / math.factorial(n)
+                       if k else 0.0 for k in range(n + 1)])[size]  # fmt: skip
+    phi = np.zeros(n)
+    for i in range(n):
+        joined = rows[(rows >> i) & 1 == 1]
+        phi[i] = np.sum(weight[joined] * (value[joined] - value[joined - (1 << i)]))
+    return phi
+
+
 def explain(
     predictor: Predictor, video: VideoInput, reference: VideoInput | None = None
 ) -> Explanation:
@@ -72,7 +89,7 @@ def explain(
     n = len(names)
 
     # Build one row per coalition (bitmask over groups): actual values where the bit is set.
-    masks = np.array([[(m >> i) & 1 for i in range(n)] for m in range(2**n)], dtype=bool)
+    masks = ((np.arange(2**n)[:, None] >> np.arange(n)) & 1).astype(bool)
     batch = {k: np.repeat(v, len(masks), axis=0) for k, v in base.items()}
     for i, name in enumerate(names):
         key, cols = groups[name]
@@ -84,18 +101,7 @@ def explain(
             batch[key][np.ix_(rows, cols)] = x[key][0, cols]
     value = predictor.regressor.predict(batch)  # median log1p(views) per coalition
 
-    index = {tuple(m): j for j, m in enumerate(masks)}
-    phi = np.zeros(n)
-    for i in range(n):
-        others = [j for j in range(n) if j != i]
-        for size in range(n):
-            w = math.factorial(size) * math.factorial(n - size - 1) / math.factorial(n)
-            for subset in combinations(others, size):
-                m = np.zeros(n, dtype=bool)
-                m[list(subset)] = True
-                without = value[index[tuple(m)]]
-                m[i] = True
-                phi[i] += w * (value[index[tuple(m)]] - without)
+    phi = shapley_values(value, n)
 
     effects = pd.DataFrame({"group": names, "log_effect": phi, "factor": np.exp(phi)})
     effects = effects.reindex(effects["log_effect"].abs().sort_values(ascending=False).index)
