@@ -48,3 +48,25 @@ def test_monitor_verdicts_cover_every_case():
     assert verdict(n=10, live=5.0).startswith("too few new videos (10)")  # not "degraded"
     assert verdict(live=0.5 * DEGRADED_RATIO * 1.01).startswith("degraded")
     assert verdict(live=0.5 * DEGRADED_RATIO * 0.99).startswith("healthy")
+
+
+def test_monitor_cli_prints_live_vs_training_and_json(trained, synthetic_db, synthetic_df):
+    import json
+
+    from typer.testing import CliRunner
+
+    from ytviews.cli import app
+
+    model, _ = trained
+    cutoff = str(synthetic_df["published_at"].quantile(0.8).date())
+    base = ["monitor", "--db", str(synthetic_db), "--model", str(model), "--since", cutoff]
+    r = CliRunner().invoke(app, base)
+    assert r.exit_code == 0, r.output
+    for text in ("Videos published after", "live:", "at training time:", "By publish week:",
+                 "Verdict: not a fair test"):  # fmt: skip
+        assert text in r.output
+    r = CliRunner().invoke(app, [*base, "--json"])
+    assert r.exit_code == 0, r.output
+    out = json.loads(r.output)
+    assert out["new_videos"] > 0 and out["live"]["mae_log"] > 0
+    assert out["verdict"].startswith("not a fair test")
