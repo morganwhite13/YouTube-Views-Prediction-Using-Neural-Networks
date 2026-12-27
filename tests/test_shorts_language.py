@@ -30,7 +30,11 @@ class FakeOpener:
         if vid.startswith("s"):
             return FakeResponse(200)
         if vid.startswith("w"):
-            raise urllib.error.HTTPError(request.full_url, 303, "See Other", {}, None)
+            where = {"Location": f"https://www.youtube.com/watch?v={vid}"}
+            raise urllib.error.HTTPError(request.full_url, 303, "See Other", where, None)
+        if vid.startswith("c"):  # the EU cookie-consent page, for Shorts and videos alike
+            where = {"Location": "https://consent.youtube.com/m?continue=..."}
+            raise urllib.error.HTTPError(request.full_url, 302, "Found", where, None)
         raise OSError("network down")
 
 
@@ -39,6 +43,7 @@ def test_is_short_statuses():
     assert is_short("s1", opener) is True
     assert is_short("w1", opener) is False
     assert is_short("x1", opener) is None
+    assert is_short("c1", opener) is None  # a redirect to anywhere but /watch says nothing
 
 
 def test_old_database_is_migrated_and_flags_stored(tmp_path):

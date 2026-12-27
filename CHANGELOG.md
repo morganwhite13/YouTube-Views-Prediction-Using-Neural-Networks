@@ -188,6 +188,10 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - "Days since the last upload" is right for a video that is already out (`track`): the time
   since publishing is subtracted, and it is unknown if the newest upload came later. Recent
   uploads' ages are floored at one hour as in training.
+- Shorts detection treats a redirect anywhere but `/watch` (YouTube's cookie-consent page in
+  some regions) as unknown, instead of marking every video "not a Short". A channel snapshot
+  with blank totals (v1 imports keep only subscribers) no longer blanks the channel's views and
+  video count.
 
 **Packaging**
 - ONNX backend: `ytviews export-onnx` exports the network ensemble; `Predictor.load(...,

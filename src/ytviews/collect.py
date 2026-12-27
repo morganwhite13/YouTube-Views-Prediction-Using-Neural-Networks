@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
@@ -247,21 +248,24 @@ def is_short(video_id: str, opener: Any = None, timeout: float = 10) -> bool | N
     """Ask youtube.com whether a video is a Short (no API quota).
 
     ``/shorts/<id>`` answers 200 for a Short and redirects to ``/watch`` for anything else.
-    Returns None when the answer is unclear (network error, unexpected status).
+    Returns None when the answer is unclear (network error, unexpected status, or a redirect
+    elsewhere, such as the cookie-consent page YouTube shows in some regions, which would
+    otherwise mark every video "not a Short").
     """
     opener = opener or urllib.request.build_opener(_NoRedirect)
     request = urllib.request.Request(SHORTS_URL.format(video_id), method="HEAD")
     try:
         with opener.open(request, timeout=timeout) as resp:
-            status = resp.status
+            status, headers = resp.status, getattr(resp, "headers", None)
     except urllib.error.HTTPError as exc:  # redirects surface as HTTPError without a handler
-        status = exc.code
+        status, headers = exc.code, exc.headers
     except Exception as exc:  # noqa: BLE001
         log.debug("shorts check for %s failed: %s", video_id, exc)
         return None
     if status == 200:
         return True
-    if 300 <= status < 400:
+    location = (headers.get("Location") if headers else None) or ""
+    if 300 <= status < 400 and urllib.parse.urlsplit(location).path.endswith("/watch"):
         return False
     return None
 

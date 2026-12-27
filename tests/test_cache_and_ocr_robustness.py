@@ -41,3 +41,22 @@ def test_a_cached_vector_of_another_length_is_re_encoded(tmp_path, monkeypatch):
         c.put_many({"k": np.ones(3, dtype=np.float32)})  # written when the model gave 3 values
     out = cached_encode("model", ["k"], ["item"], lambda batch: np.full((len(batch), 5), 2.0), 5)
     assert out.shape == (1, 5) and (out == 2.0).all()
+
+
+def test_a_channel_snapshot_with_blank_totals_keeps_the_channels_table_values(tmp_path):
+    from ytviews.store import VideoStore
+
+    with VideoStore(tmp_path / "v.db") as store:
+        channel = {"channel_id": "UC1", "subscribers": 1000, "channel_views": 50_000,
+                   "channel_video_count": 40, "fetched_at": "2024-03-01T00:00:00Z"}  # fmt: skip
+        store.upsert_channels([channel])
+        # a v1 import's snapshot: only subscribers, and the nearest to the video snapshot
+        store.conn.execute(
+            "INSERT INTO channel_stats VALUES ('UC1', '2024-02-01T00:00:00+00:00', 900, NULL, NULL)"
+        )
+        store.upsert_videos([{"video_id": "v1", "channel_id": "UC1", "title": "t",
+                              "published_at": "2024-01-01T00:00:00Z", "views": 100,
+                              "fetched_at": "2024-02-02T00:00:00Z"}])  # fmt: skip
+        row = store.load_dataset().iloc[0]
+    assert row["channel_views"] == 50_000 and row["channel_video_count"] == 40
+    assert row["subscribers_at_fetch"] == 900  # the snapshot's own value is still used
