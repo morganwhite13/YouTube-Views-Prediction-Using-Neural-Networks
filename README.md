@@ -508,7 +508,10 @@ ruff check . && ruff format --check .
   subscriber count *at the video's publish time* (what you'd know before publishing),
   interpolated between snapshots or extrapolated from the channel's growth rate, bounded to a
   year and 10x. With a single snapshot per channel, it falls back to the count at fetch time,
-  so keep collecting for a few weeks to get growth estimates.
+  so keep collecting for a few weeks to get growth estimates. The same goes for the channel's
+  earlier uploads: each counts with its last snapshot from before the video went up, but with a
+  single snapshot that count is from later, so the history looks a little more predictive in
+  training than it is for a draft.
 * **Not yet run on real data in this repo:** the numbers above are synthetic (this repo has no
   API key). `ytviews benchmark` produces the real ones. Pretrained encoders
   (sentence-transformers, CLIP) are wired in and tested with stand-ins, but the bundled results

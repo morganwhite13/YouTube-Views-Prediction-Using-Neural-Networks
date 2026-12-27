@@ -185,6 +185,9 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   widens the outer two, so `(0.5, 0.9)` used to shift the median itself), and calibration keeps
   any number of quantiles ordered. A training run whose validation loss is never finite (NaN in
   the data, divergence) stops with a clear message instead of a TypeError.
+- "Days since the last upload" is right for a video that is already out (`track`): the time
+  since publishing is subtracted, and it is unknown if the newest upload came later. Recent
+  uploads' ages are floored at one hour as in training.
 
 **Packaging**
 - ONNX backend: `ytviews export-onnx` exports the network ensemble; `Predictor.load(...,

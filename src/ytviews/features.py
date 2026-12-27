@@ -306,7 +306,10 @@ def history_from_recent(
         "hist_mean": float(lv.mean()),
         "hist_std": float(lv.std(ddof=1)) if lv.size > 1 else np.nan,
         "hist_max": float(lv.max()),
-        "hist_log_age": float(np.median(np.log1p(ages))) if ages.size else np.nan,
+        # clipped as in training (age_days): a brand-new upload's age is never below the floor
+        "hist_log_age": float(np.median(np.log1p(np.maximum(ages, MIN_AGE_DAYS))))
+        if ages.size
+        else np.nan,
         "hist_count": float(lv.size),
         "gap_days": np.nan,  # set by VideoInput.to_row, which knows the publish time
     }

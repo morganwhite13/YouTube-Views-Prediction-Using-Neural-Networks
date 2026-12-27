@@ -45,3 +45,23 @@ def test_training_that_never_reaches_a_finite_loss_says_so(synthetic_df):
                           fb.embed_dims, fb.n_categories, fb.age_stats)  # fmt: skip
     with pytest.raises(ValueError, match="finite validation loss"):
         reg.fit(fb.transform(df), y, groups=df["video_id"].to_numpy())
+
+
+def test_gap_since_the_last_upload_for_a_video_already_out():
+    from datetime import datetime, timedelta, timezone
+
+    from ytviews.predictor import VideoInput
+
+    five_days_ago = datetime.now(timezone.utc) - timedelta(days=5)
+    v = VideoInput(title="t", published_at=five_days_ago,
+                   recent_video_views=[1e4, 2e4], recent_video_age_days=[12.0, 20.0])  # fmt: skip
+    assert abs(v._gap_days(five_days_ago) - 7.0) < 0.01  # uploaded 12 days ago, this one 5
+    newer = VideoInput(title="t", recent_video_views=[1e4], recent_video_age_days=[2.0])
+    assert np.isnan(newer._gap_days(five_days_ago))  # that upload came after this video
+
+
+def test_history_ages_are_floored_as_in_training():
+    from ytviews.features import MIN_AGE_DAYS, history_from_recent
+
+    h = history_from_recent([1e4], [0.0])  # uploaded moments ago
+    assert h["hist_log_age"] == pytest.approx(np.log1p(MIN_AGE_DAYS))

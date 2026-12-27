@@ -164,8 +164,12 @@ class VideoInput:
             return max(float(self.days_since_last_upload), 0.0)
         if not self.recent_video_age_days or not self.recent_video_views:
             return np.nan
+        # Gap at publish time: the newest upload's age now, plus the wait until publishing (minus
+        # the time since, for a video already out). Negative: that upload came after this video,
+        # so the real gap is unknown.
         wait = (published - datetime.now(timezone.utc)).total_seconds() / 86400
-        return max(float(min(self.recent_video_age_days)) + max(wait, 0.0), 0.0)
+        gap = float(min(self.recent_video_age_days)) + wait
+        return gap if gap >= 0 else np.nan
 
 
 @dataclass
