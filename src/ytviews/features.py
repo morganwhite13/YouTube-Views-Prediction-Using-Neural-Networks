@@ -334,7 +334,9 @@ def _days_to_holiday(published: pd.Series) -> pd.Series:
 
 def numeric_frame(df: pd.DataFrame) -> pd.DataFrame:
     """Build the raw (unscaled, possibly NaN) numeric feature matrix."""
-    out = pd.DataFrame(index=df.index)
+    # Columns are collected in a dict and framed once: adding ~65 columns to a DataFrame one by
+    # one cost more than the network on single predictions.
+    out: dict[str, Any] = {}
     out["log_age_days"] = np.log1p(age_days(df))
     published = df["published_at"]
     hour = published.dt.hour + published.dt.minute / 60.0
@@ -408,7 +410,7 @@ def numeric_frame(df: pd.DataFrame) -> pd.DataFrame:
     out["desc_hashtags"] = desc.str.count(r"#\w+")
     tags = df["tags"].fillna("")
     out["n_tags"] = np.where(tags.str.len() > 0, tags.str.count(r"\|") + 1, 0)
-    return out[NUMERIC_FEATURES].astype(float)
+    return pd.DataFrame(out, index=df.index)[NUMERIC_FEATURES].astype(float)
 
 
 def description_text(df: pd.DataFrame) -> list[str]:
