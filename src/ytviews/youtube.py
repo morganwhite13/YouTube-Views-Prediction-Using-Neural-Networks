@@ -21,6 +21,7 @@ from typing import Any
 # Documented quota costs: https://developers.google.com/youtube/v3/determine_quota_cost
 COST_LIST = 1
 COST_SEARCH = 100
+SEARCH_MAX_PAGES = 3  # caps one query at 300 units
 MAX_IDS_PER_CALL = 50
 
 _DURATION_RE = re.compile(
@@ -158,7 +159,17 @@ class YouTubeClient:
                 text = str(getattr(exc, "content", b"") or exc)
                 if status == 403 and ("quotaExceeded" in text or "dailyLimitExceeded" in text):
                     raise QuotaExceeded("YouTube API daily quota exhausted.") from exc
-                retriable = status is None or status in (429, 500, 502, 503, 504)
+                # Retry what can pass: server and rate-limit statuses (including YouTube's
+                # per-user 403s) and network failures. A bug (TypeError, KeyError...) is raised
+                # at once instead of after ~15 s of back-off.
+                rate_limited = status == 403 and (
+                    "rateLimitExceeded" in text or "userRateLimitExceeded" in text
+                )
+                network = status is None and (
+                    isinstance(exc, OSError)  # sockets, timeouts, TLS, connection resets
+                    or type(exc).__module__.split(".")[0] in {"httplib2", "http", "ssl", "urllib3"}
+                )
+                retriable = rate_limited or network or status in (429, 500, 502, 503, 504)
                 if not retriable or attempt == self.max_retries:
                     raise
                 time.sleep(delay)
@@ -248,11 +259,13 @@ class YouTubeClient:
         language: str = "en",
         region: str | None = None,
     ) -> list[str]:
-        """Discover channels via search (expensive: 100 units per page of 50)."""
+        """Discover up to ``max_results`` channels via video search (expensive: 100 units per
+        page of 50 videos). Several videos often share a channel, so it reads further pages
+        until it has enough channels, at most ``SEARCH_MAX_PAGES``."""
         kwargs: dict[str, Any] = {
             "part": "snippet",
             "type": "video",
-            "maxResults": min(50, max_results),
+            "maxResults": 50,
             "relevanceLanguage": language,
             "safeSearch": "moderate",
         }
@@ -262,5 +275,12 @@ class YouTubeClient:
             kwargs["videoCategoryId"] = category_id
         if region:
             kwargs["regionCode"] = region
-        resp = self._execute(self._service.search().list(**kwargs), COST_SEARCH)
-        return list(dict.fromkeys(i["snippet"]["channelId"] for i in resp.get("items", [])))
+        found: dict[str, None] = {}
+        for _ in range(SEARCH_MAX_PAGES):
+            resp = self._execute(self._service.search().list(**kwargs), COST_SEARCH)
+            found.update(dict.fromkeys(i["snippet"]["channelId"] for i in resp.get("items", [])))
+            token = resp.get("nextPageToken")
+            if len(found) >= max_results or not token:
+                break
+            kwargs["pageToken"] = token
+        return list(found)[:max_results]

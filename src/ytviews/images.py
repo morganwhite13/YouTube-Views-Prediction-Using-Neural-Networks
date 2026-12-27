@@ -257,7 +257,14 @@ class ClipImageEncoder:
     @property
     def output_dim(self) -> int:
         if self._dim is None:
-            self._dim = int(self._model().get_sentence_embedding_dimension())
+            model = self._model()
+            dim = model.get_sentence_embedding_dimension()
+            if dim is None:  # CLIP models don't report it in some sentence-transformers versions
+                from PIL import Image
+
+                blank = Image.new("RGB", (32, 32))
+                dim = np.asarray(model.encode([blank], show_progress_bar=False)).shape[-1]
+            self._dim = int(dim)
         return self._dim
 
     def fit(self, paths: Sequence[Any]) -> ClipImageEncoder:

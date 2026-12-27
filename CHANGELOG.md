@@ -173,6 +173,11 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   tuned values by their declared type (a base config with `"weight_decay": 0` kept 0). Face
   features count a thumbnail that vanished mid-run as missing instead of caching it under a
   made-up key.
+- YouTube client: channel search reads up to 3 pages until it has the channels asked for (one
+  page of 50 videos often held a dozen channels, so `--query` collected far fewer than
+  `channels_per_query`). Retries cover network errors, server errors and YouTube's per-user
+  rate-limit 403s, but not bugs, which used to wait ~15 s of back-off before surfacing. The
+  CLIP image encoder works when sentence-transformers doesn't report its dimension.
 
 **Packaging**
 - ONNX backend: `ytviews export-onnx` exports the network ensemble; `Predictor.load(...,

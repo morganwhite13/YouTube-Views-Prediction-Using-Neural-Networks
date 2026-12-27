@@ -67,3 +67,87 @@ def test_collect_channels_stores_videos(fake_youtube, tmp_path):
     assert df["subscribers"].eq(1000).all()
     # 1 channels call + 1 playlist page + 1 videos batch
     assert client.quota_used == 3
+
+
+class _Search:
+    """Search results where each page of 50 videos covers 10 channels."""
+
+    def __init__(self, pages=10):
+        self.calls, self.pages = [], pages
+
+    def list(self, **kw):
+        self.calls.append(kw)
+        page = int(kw.get("pageToken") or 0)
+        items = [{"snippet": {"channelId": f"UC{page}-{i % 10}"}} for i in range(50)]
+        resp = {"items": items}
+        if page + 1 < self.pages:
+            resp["nextPageToken"] = str(page + 1)
+        return type("Req", (), {"execute": lambda self: resp})()
+
+
+def _search_client(search):
+    service = type("S", (), {"search": lambda self: search})()
+    return YouTubeClient(service=service)
+
+
+def test_search_reads_more_pages_until_it_has_enough_channels():
+    search = _Search()
+    client = _search_client(search)
+    ids = client.search_channel_ids("minecraft", max_results=25)
+    assert len(ids) == 25 and len(set(ids)) == 25
+    assert len(search.calls) == 3 and client.quota_used == 300  # 10 new channels per page
+
+
+def test_search_stops_at_its_page_cap_and_when_results_run_out():
+    from ytviews.youtube import SEARCH_MAX_PAGES
+
+    search = _Search()
+    assert len(_search_client(search).search_channel_ids("x", max_results=500)) == 10 * 3
+    assert len(search.calls) == SEARCH_MAX_PAGES
+    short = _Search(pages=1)
+    assert len(_search_client(short).search_channel_ids("x", max_results=25)) == 10
+    assert len(short.calls) == 1
+
+
+class _Failing:
+    def __init__(self, exc, fail_times):
+        self.exc, self.left, self.calls = exc, fail_times, 0
+
+    def execute(self):
+        self.calls += 1
+        if self.left:
+            self.left -= 1
+            raise self.exc
+        return {"ok": True}
+
+
+def _http_error(status, reason):
+    exc = Exception(f"HTTP {status}")
+    exc.resp = type("R", (), {"status": status})()
+    exc.content = f'{{"error": {{"errors": [{{"reason": "{reason}"}}]}}}}'.encode()
+    return exc
+
+
+@pytest.mark.parametrize(
+    ("exc", "retried"),
+    [
+        (ConnectionResetError("reset"), True),
+        (TimeoutError("timed out"), True),
+        (_http_error(503, "backendError"), True),
+        (_http_error(403, "userRateLimitExceeded"), True),
+        (_http_error(403, "forbidden"), False),
+        (TypeError("bad argument"), False),  # a bug: raised at once, no back-off
+    ],
+)
+def test_only_errors_that_can_pass_are_retried(monkeypatch, exc, retried):
+    import ytviews.youtube
+
+    monkeypatch.setattr(ytviews.youtube.time, "sleep", lambda s: None)
+    client = YouTubeClient(service=object())
+    request = _Failing(exc, fail_times=1)
+    if retried:
+        assert client._execute(request, 1) == {"ok": True} and request.calls == 2
+    else:
+        with pytest.raises(type(exc)):
+            client._execute(request, 1)
+        assert request.calls == 1
