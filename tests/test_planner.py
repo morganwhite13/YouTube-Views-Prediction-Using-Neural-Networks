@@ -1,5 +1,6 @@
 import base64
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -501,6 +502,7 @@ def test_update_explains_a_missing_package_instead_of_retraining(trained, synthe
             "--no-enrich", "--reports", str(tmp_path / "r")]  # fmt: skip
     r = runner.invoke(app, args)
     assert r.exit_code != 0
-    text = " ".join(r.output.replace("│", " ").split())  # the error box wraps lines
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", r.output)  # CI's terminal adds colours
+    text = " ".join(plain.replace("│", " ").split())  # and the error box wraps lines
     assert "Install the missing package (lightgbm)" in text and "Traceback" not in text
     assert (model / "model.pt").read_bytes() == before  # untouched
