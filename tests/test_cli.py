@@ -174,3 +174,24 @@ def test_train_cli_refuses_a_tiny_database(tmp_path):
     VideoStore(db).close()
     r = CliRunner().invoke(app, ["train", "--db", str(db), "--out", str(tmp_path / "m")])
     assert r.exit_code != 0 and "collect more data first" in r.output
+
+
+def test_backtest_cli_prints_folds_and_writes_csv(synthetic_db, tmp_path):
+    import json
+
+    import pandas as pd
+    from typer.testing import CliRunner
+
+    from ytviews.cli import app
+
+    cfg = tmp_path / "small.json"
+    cfg.write_text(json.dumps({"epochs": 10, "patience": 3, "ensemble": 1}))
+    csv = tmp_path / "folds.csv"
+    r = CliRunner().invoke(app, [
+        "backtest", "--db", str(synthetic_db), "--folds", "2", "--encoder", "tfidf",
+        "--image-encoder", "none", "--config", str(cfg), "--csv", str(csv),
+    ])  # fmt: skip
+    assert r.exit_code == 0, r.output
+    assert "MAE (log) per fold:" in r.output and "Across folds:" in r.output
+    folds = pd.read_csv(csv)
+    assert set(folds["fold"]) == {1, 2} and "neural net" in set(folds["model"])
