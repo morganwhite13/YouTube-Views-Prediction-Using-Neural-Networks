@@ -250,7 +250,7 @@ PyTorch models themselves.
  category ──────►│ learned embedding                                                       │
  channel ───────►│ log subscribers, channel size, avg views/video (excluding this video)    │
  past uploads ──►│ median / mean / max / spread of log views of the last 10, upload gap    │
- timing ────────►│ log age at fetch time, hour, weekday & time of year (cyclic), holidays  │
+ timing ────────►│ log age, hour & time of year (cyclic), weekday (cyclic+flags), holidays │
  format/style ──►│ duration, Shorts, captions, HD, title length/caps/emoji/"vs"/"$"/"?"... │
  thumbnail ─────►│ CLIP image embedding  │ or brightness/contrast/colour/layout statistics  │
                  └───────────────────────────────────────────────────────────────────────────┘
