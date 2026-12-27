@@ -71,17 +71,17 @@ def test_digest_new_uploads_ignore_older_videos_with_the_same_title(trained, syn
     channel = _busiest_channel(synthetic_df)
     rows = synthetic_df[synthetic_df["channel_id"] == channel]
     end = rows["fetched_at"].max()
-    latest = rows.sort_values("fetched_at").drop_duplicates("video_id", keep="last")
-    recent = latest[latest["published_at"] >= end - pd.Timedelta(days=7)]
-    if recent.empty:
-        pytest.skip("synthetic channel has no upload in the last week")
-    # A recurring title: an earlier upload with the same name, last seen two days after it was
-    # published (so still "young"), but published before the digest's week.
-    twin = recent.iloc[[0]].copy()
-    twin["video_id"] = "twin"
-    twin["published_at"] = end - pd.Timedelta(days=7.5)
-    twin["fetched_at"] = twin["published_at"] + pd.Timedelta(days=2)
-    df = pd.concat([synthetic_df, twin], ignore_index=True)
+    base = rows.sort_values("fetched_at").iloc[[-1]]
+    # A recurring title: this week's upload (two days old) and an earlier one with the same
+    # name, last seen two days after publishing (still "young") but before the digest's week.
+    new = base.assign(video_id="new", title="Weekly update", views=500.0,
+                      published_at=end - pd.Timedelta(days=2), fetched_at=end)  # fmt: skip
+    twin = base.assign(video_id="twin", title="Weekly update", views=400.0,
+                       published_at=end - pd.Timedelta(days=7.5),
+                       fetched_at=end - pd.Timedelta(days=5.5))  # fmt: skip
+    df = pd.concat([synthetic_df, new, twin], ignore_index=True)
+    latest = df[df["channel_id"] == channel].drop_duplicates("video_id", keep="last")
+    n_new = int((latest["published_at"] >= end - pd.Timedelta(days=7)).sum())
     text = weekly_digest(p, df, channel, days=7)
-    rows_shown = [ln for ln in text.splitlines() if ln.startswith("| ") and " d | " in ln]
-    assert len(rows_shown) <= len(recent)
+    shown = [ln for ln in text.splitlines() if ln.startswith("| Weekly update |")]
+    assert len(shown) == 1 and n_new >= 1
