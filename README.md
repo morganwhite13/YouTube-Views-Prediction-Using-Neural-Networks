@@ -220,8 +220,11 @@ docker run -p 8000:8000 -v "$PWD/models:/app/models" ytviews
 ```
 
 Endpoints: `/plan`, `/thumbnail-tips`, `/predict`, `/compare`, `/explain`, `/suggest`, `/track`, `/publish-times`,
-`/model`, `/health`. The server picks up a model retrained in place (`ytviews update`) on the next request, without
-a restart.
+`/model`, `/health`. The server picks up a model retrained, exported or copied in place (`ytviews update`,
+`export-onnx`, `rsync`) without a restart: files finished more than a few seconds ago are loaded on the next request,
+files still being written once they have stayed unchanged for 2 s. Requests never wait on a reload, since the
+previous model answers until the new one is ready, and if the new files don't load it keeps serving the previous
+model and logs one warning.
 
 Before exposing the API beyond your own machine (the Docker image listens on all interfaces):
 
