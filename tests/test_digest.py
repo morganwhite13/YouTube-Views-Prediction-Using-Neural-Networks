@@ -40,6 +40,9 @@ def test_views_gained_and_subscriber_change_from_snapshots():
     # +500 on the old video, all 300 of the new one; the stale one has nothing after start
     assert views_gained(df, "c", start) == (800.0, 2)
     assert subscriber_change(df, "c", start) == (130.0, 30.0)
+    # a period ending before the last channel snapshot doesn't count growth after it
+    end = pd.Timestamp("2030-03-05", tz="UTC")
+    assert subscriber_change(df, "c", pd.Timestamp("2030-02-15", tz="UTC"), end) == (100.0, 10.0)
 
 
 def test_digest_cli_writes_markdown(trained, synthetic_db, synthetic_df, tmp_path):
@@ -85,3 +88,12 @@ def test_digest_new_uploads_ignore_older_videos_with_the_same_title(trained, syn
     text = weekly_digest(p, df, channel, days=7)
     shown = [ln for ln in text.splitlines() if ln.startswith("| Weekly update |")]
     assert len(shown) == 1 and n_new >= 1
+
+
+def test_a_long_digest_still_tables_uploads_older_than_30_days(trained, synthetic_df):
+    p = Predictor.load(trained[0])
+    channel = synthetic_df["channel_id"].value_counts().index[0]
+    text = weekly_digest(p, synthetic_df, channel, days=120)
+    if "Nothing published this period" not in text:
+        assert "none has a snapshot yet" not in text
+        assert "121-day forecast" in text

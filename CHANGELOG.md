@@ -200,6 +200,9 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   crashing; the "emphasised word" idea capitalises a whole word ("iPhone PHONES", not "iPHONE");
   a CSV row without a title is named in the error; `benchmark` doesn't re-collect trending
   channels it collected in the last day.
+- Digest: a period of 30 days or more lists uploads older than 30 days (it said none had a
+  snapshot), with the forecast horizon in the header; with `--end`, the subscriber count and
+  change ignore channel snapshots from after the period.
 
 **Packaging**
 - ONNX backend: `ytviews export-onnx` exports the network ensemble; `Predictor.load(...,

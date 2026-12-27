@@ -35,8 +35,14 @@ def _cell(text: str) -> str:
     return str(text).replace("|", "\\|").replace("\n", " ")
 
 
-def subscriber_change(df: pd.DataFrame, channel_id: str, start: pd.Timestamp) -> tuple:
-    """(subscribers now, change since ``start``) from the channel snapshots in ``df``."""
+def subscriber_change(
+    df: pd.DataFrame, channel_id: str, start: pd.Timestamp, end: pd.Timestamp | None = None
+) -> tuple:
+    """(subscribers at ``end``, change since ``start``) from the channel snapshots in ``df``.
+
+    Video snapshots carry the *nearest* channel snapshot, which can be later than ``end``;
+    those are left out so the period's numbers don't include growth after it.
+    """
     if "channel_fetched_at" not in df or "subscribers_at_fetch" not in df:
         return np.nan, np.nan
     snaps = (
@@ -45,6 +51,8 @@ def subscriber_change(df: pd.DataFrame, channel_id: str, start: pd.Timestamp) ->
         .drop_duplicates("channel_fetched_at")
         .sort_values("channel_fetched_at")
     )
+    if end is not None:
+        snaps = snaps[snaps["channel_fetched_at"] <= end]
     if snaps.empty:
         return np.nan, np.nan
     now = float(snaps["subscribers_at_fetch"].iloc[-1])
@@ -104,7 +112,7 @@ def weekly_digest(
     scored = outliers(predictor, latest, channel_id)
 
     out = [f"# {name}: {start:%d %b} - {end:%d %b %Y}", ""]
-    subs, subs_delta = subscriber_change(rows, channel_id, start)
+    subs, subs_delta = subscriber_change(rows, channel_id, start, end)
     gained, n_gained = views_gained(rows, channel_id, start)
     facts = []
     if not pd.isna(subs):
@@ -125,13 +133,14 @@ def weekly_digest(
         )
         out += [f"Nothing published this period.{typical}", ""]
     else:
+        horizon = max(30, days + 1)  # older uploads in a long period still get a row
         live = live_uploads(predictor, rows, channel_id,
-                            max_age_days=days + 1, horizon_days=30)  # fmt: skip
+                            max_age_days=days + 1, horizon_days=horizon)  # fmt: skip
         live = live[live["video_id"].isin(set(new["video_id"]))]  # titles can repeat
         if live.empty:
             out += ["New uploads were published, but none has a snapshot yet to judge pace.", ""]
         else:
-            out += ["| upload | age | views | vs expected | 30-day forecast |",
+            out += [f"| upload | age | views | vs expected | {horizon:g}-day forecast |",
                     "|---|---|---|---|---|"]  # fmt: skip
             for r in live.itertuples():
                 out.append(
