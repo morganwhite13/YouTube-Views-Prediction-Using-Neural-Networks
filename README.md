@@ -68,6 +68,10 @@ ytviews demo
 YTVIEWS_MODEL=models/demo streamlit run app/streamlit_app.py
 ```
 
+Upgrading with models you trained earlier? A model saved before a feature change can't predict
+until retrained; `ytviews doctor` and `ytviews models` point such models out, and
+`ytviews update --model <folder>` retrains one with its saved settings.
+
 Prefer reading to running? [`notebooks/walkthrough.ipynb`](https://github.com/morganwhite13/YouTube-Views-Prediction-Using-Neural-Networks/blob/main/notebooks/walkthrough.ipynb) is the
 same tour with its outputs saved: data, training, prediction, explanation, title comparison,
 early-views forecast and the best-time heatmap.
