@@ -164,6 +164,10 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   timezone with a 422; CLI flags override `--config`; bad timezones and a non-views model in
   `track` give clean errors; `update` works before a model exists; the app reloads a retrained
   model and labels likes/comments models correctly.
+- Channel report, digest and competitor comparison use the channel's subscriber count at its
+  latest fetch, not the estimate at its last upload (out of date for a channel that grew since);
+  the "when to publish next" grid predicts with that count too. The publish-time heatmap keeps
+  24 columns on daylight-saving days, and `schedule` reads the clock once.
 
 **Packaging**
 - ONNX backend: `ytviews export-onnx` exports the network ensemble; `Predictor.load(...,

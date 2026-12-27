@@ -16,6 +16,7 @@ import numpy as np
 import pandas as pd
 
 from .analysis import outliers
+from .channel_report import current_subscribers
 from .features import numeric_frame
 from .predictor import Predictor
 
@@ -57,7 +58,7 @@ def _channel_metrics(predictor: Predictor, latest: pd.DataFrame, channel_id: str
     # scored with the channel's full history (as in training), then narrowed to recent uploads
     vs_model = outliers(predictor, latest, channel_id)
     vs_model = vs_model[vs_model["video_id"].isin(set(recent["video_id"]))]
-    subs = recent["subscribers"].iloc[-1]
+    subs = current_subscribers(rows)  # today's count, not the estimate at the last upload
     published = recent["published_at"]
     bright, sat = (
         _thumbnail_stats(recent["thumbnail_path"]) if "thumbnail_path" in recent else (np.nan,) * 2

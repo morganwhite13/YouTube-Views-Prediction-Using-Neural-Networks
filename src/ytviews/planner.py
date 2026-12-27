@@ -323,11 +323,14 @@ def schedule(
         raise ValueError("no videos to schedule")
     n_days = max(days, len(videos))
     weeks = -(-n_days // 7)
+    # read the clock once: if midnight passed between videos, their day indexes would name
+    # different dates and two videos could land on one day
+    start = start or datetime.now(timezone.utc)
     grids = []
     for video in videos:
         parts = []
         for w in range(weeks):
-            s = (start or datetime.now(timezone.utc)) + pd.Timedelta(days=7 * w)
+            s = start + pd.Timedelta(days=7 * w)
             parts.append(predictor.publish_times(video, timezone_name, start=s))
         grid = pd.concat(parts).sort_values("published_at").reset_index(drop=True)
         dates = grid["published_at"].map(lambda t: t.date())  # local calendar day of each slot

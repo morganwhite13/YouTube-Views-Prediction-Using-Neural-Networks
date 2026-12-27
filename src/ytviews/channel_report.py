@@ -88,7 +88,14 @@ def _heatmap(grid: pd.DataFrame) -> str:
     cells = ['<div class="lab"></div>', *hours]
     for _, day in grid.groupby("weekday_index", sort=True):
         cells.append(f'<div class="lab">{day["weekday"].iloc[0][:3]}</div>')
-        for r in day.sort_values("hour").itertuples():
+        # one cell per hour 0-23 whatever the day holds: a daylight-saving day has 23 or 25
+        # local hours, and the grid places cells in order, so a gap or extra shifts every row
+        by_hour = {r.hour: r for r in day.sort_values("hour").itertuples()}
+        for h in range(24):
+            r = by_hour.get(h)
+            if r is None:
+                cells.append("<div></div>")
+                continue
             share = 0.12 + 0.88 * (r.median - lo) / (hi - lo or 1)
             cells.append(
                 f'<div title="{r.weekday} {r.hour:02d}:00 ~{_fmt_views(r.median)}" '
@@ -128,10 +135,19 @@ def _video_from_row(row: pd.Series, earlier: pd.DataFrame) -> VideoInput:
     )  # fmt: skip
 
 
+def current_subscribers(rows: pd.DataFrame) -> float:
+    """The channel's subscriber count at its most recent fetch. ``subscribers`` holds each
+    video's estimate at publish time, which for a channel that hasn't uploaded in months is
+    out of date; ``subscribers_at_fetch`` (from ``load_dataset``) is the count when fetched."""
+    col = "subscribers_at_fetch" if "subscribers_at_fetch" in rows else "subscribers"
+    order = rows.sort_values("fetched_at") if "fetched_at" in rows else rows
+    return float(order[col].iloc[-1])
+
+
 def next_video(latest: pd.DataFrame) -> VideoInput:
     """A typical next upload for a channel (``latest``: one row per video, oldest first): its
     usual category and length, today's subscriber count and its recent uploads as context."""
-    subs = latest["subscribers"].iloc[-1]
+    subs = current_subscribers(latest)
     recent = latest.tail(10)
     ages = ((recent["fetched_at"] - recent["published_at"]).dt.total_seconds() / 86400).tolist()
     return VideoInput(
@@ -280,7 +296,7 @@ def channel_report_html(
     videos = df[df["channel_id"] == channel_id].sort_values("published_at")
     latest = videos.drop_duplicates("video_id", keep="last")
     name = str(latest["channel_title"].iloc[-1] or channel_id)
-    subs = latest["subscribers"].iloc[-1]
+    subs = current_subscribers(latest)
     cat = latest["category_id"].mode().iloc[0]
     grid = predictor.publish_times(next_video(latest), timezone_name)
     best = grid.sort_values("median", ascending=False).head(3)
