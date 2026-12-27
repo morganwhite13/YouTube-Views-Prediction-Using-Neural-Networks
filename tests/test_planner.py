@@ -211,6 +211,36 @@ def test_pulse_fetches_and_forecasts_latest_uploads(predictor):
     assert client.quota_used <= 5
 
 
+def test_pulse_cli_prints_a_line_per_upload(trained, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from conftest import FakeYouTube
+
+    from ytviews import cli
+    from ytviews.youtube import YouTubeClient
+
+    class Recent(FakeYouTube):
+        def video_item(self, vid):
+            item = FakeYouTube.video_item(vid)
+            age = timedelta(days=0.5 + 2 * int(vid[1:]))
+            item["snippet"]["publishedAt"] = (datetime.now(timezone.utc) - age).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            )
+            return item
+
+    service = Recent(n_uploads=30)
+    monkeypatch.setattr(cli, "_client", lambda quota_budget: YouTubeClient(service=service))
+    r = runner.invoke(app, ["pulse", "--channel-id", "UC1", "--model", str(trained[0]), "--n", "3"])
+    assert r.exit_code == 0, r.output
+    assert "pace" in r.output and "Video v000" in r.output and "quota units" in r.output
+    assert r.output.count("Video v") == 3
+
+    service.uploads = []  # a channel with nothing recent
+    r = runner.invoke(app, ["pulse", "--channel-id", "UC1", "--model", str(trained[0])])
+    assert r.exit_code == 0, r.output
+    assert "No uploads younger" in r.output
+
+
 def test_title_terms_find_words_that_beat_expectations():
     from ytviews.analysis import title_terms
 

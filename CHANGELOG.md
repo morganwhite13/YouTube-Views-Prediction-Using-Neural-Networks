@@ -125,6 +125,8 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - The HTTP API reloads the model when its files change, so `ytviews update` takes effect without
   a restart (mid-swap it keeps serving the last working model). An outdated model gets a clear
   503, the app and the CLI a clear message, instead of a traceback per request.
+- `ytviews pulse` on a channel with no uploads said nothing useful and crashed (KeyError); it now
+  prints "No uploads younger than …".
 - Property-based tests (Hypothesis) fuzz predictions, age monotonicity, JSON round-trips,
   publish-time grids in every timezone, the API with random JSON, live forecasts (ordered,
   never below the views seen), explanations (effects add up to the prediction) and calendars

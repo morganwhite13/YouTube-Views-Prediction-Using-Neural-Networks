@@ -163,7 +163,10 @@ def live_uploads(
             "calibrated", "video_id"]  # fmt: skip
     if predictor.target != "views":
         return pd.DataFrame(columns=cols)
-    videos = df[df["channel_id"] == channel_id].sort_values("fetched_at")
+    videos = df[df["channel_id"] == channel_id]
+    if videos.empty:  # e.g. a channel with no uploads: the frame may lack every other column
+        return pd.DataFrame(columns=cols)
+    videos = videos.sort_values("fetched_at")
     latest = videos.drop_duplicates("video_id", keep="last")
     age = (latest["fetched_at"] - latest["published_at"]).dt.total_seconds() / 86400
     rows = []
