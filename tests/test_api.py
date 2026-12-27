@@ -236,8 +236,9 @@ def test_requests_during_a_reload_are_answered_by_the_working_model(
     with ThreadPoolExecutor(4) as pool:
         results = list(pool.map(timed, range(4)))
     assert [code for code, _ in results] == [200] * 4 and len(loads) == 1
-    # one request did the load; the others didn't wait for it
-    assert sorted(t for _, t in results)[:3] < [0.9] * 3
+    # one request did the load (sleeping 1 s in it); the others didn't wait for it
+    times = sorted(t for _, t in results)
+    assert all(t < times[-1] - 0.5 for t in times[:3]), times
 
 
 def test_the_model_fingerprint_sees_copies_that_keep_old_times_and_onnx_exports(tmp_path):
