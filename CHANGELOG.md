@@ -125,7 +125,8 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - The HTTP API reloads the model when its files change, so `ytviews update` takes effect without
   a restart. New files are loaded at once if they were finished more than 2 s ago, otherwise
   once they have stayed the same for 2 s (so never half-saved, even when copied with
-  `rsync -a`); the ONNX export counts too. The Streamlit app keeps only the current model in
+  `rsync -a`); the ONNX export counts too. `ytviews update` swaps a promoted model in with two
+  renames, so the folder is never seen half-deleted. The Streamlit app keeps only the current model in
   memory. Requests never wait while a
   working model is loaded: it answers during the save and during the one reload, and if the new
   files don't load it keeps serving, warns once and doesn't retry until they change. An outdated model gets a clear

@@ -1723,8 +1723,14 @@ def update(
             else:
                 typer.echo("no held-out videos the current model hasn't seen; can't compare")
             if should_promote(check):
-                shutil.rmtree(model)
+                # two renames instead of delete-then-rename: the folder is never half-deleted
+                # while a server (`ytviews serve`, the app) may be reading it
+                retired = model.with_name(f".{model.name}-retired")
+                if retired.exists():
+                    shutil.rmtree(retired)
+                model.rename(retired)
                 target_dir.rename(model)
+                shutil.rmtree(retired)
                 typer.echo(f"saved to {model} ({meta['elapsed_s']}s)")
             else:
                 shutil.rmtree(target_dir)
