@@ -1779,12 +1779,16 @@ def benchmark(
     ] = True,
     region: Annotated[list[str] | None, typer.Option(help="Trending region (repeatable).")] = None,
     language: Annotated[str, typer.Option(help="Keep videos in this language ('' = any).")] = "en",
+    enrich: Annotated[
+        bool, typer.Option(help="Detect Shorts and download thumbnails (asks youtube.com).")
+    ] = True,
     text_encoder: Annotated[str, typer.Option(help="auto | sbert | sbert-ft | tfidf")] = "auto",
     image_encoder: Annotated[str, typer.Option(help="auto | clip | stats | none")] = "auto",
     quota_budget: int = 9000,
 ) -> None:
     """Real-data benchmark: collect with your API key, train on two splits, write results."""
-    from .benchmark import DEFAULT_REGIONS, collect_dataset, enrich, run_benchmark
+    from .benchmark import DEFAULT_REGIONS, collect_dataset, run_benchmark
+    from .benchmark import enrich as enrich_store
     from .store import VideoStore
 
     with VideoStore(db) as store:
@@ -1801,7 +1805,10 @@ def benchmark(
                                 language=language, log=typer.echo)  # fmt: skip
             typer.echo(f"stored {n} snapshots using {client.quota_used} quota units")
             typer.secho("== Shorts and thumbnails", bold=True)
-            enrich(store, db, log=typer.echo)
+            if enrich:
+                enrich_store(store, db, log=typer.echo)
+            else:
+                typer.echo("skipped (--no-enrich)")
             have = store.counts()["videos"]
     if have < min_videos and collect:
         typer.secho(

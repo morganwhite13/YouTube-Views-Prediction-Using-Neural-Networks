@@ -55,7 +55,8 @@ def test_benchmark_cli_guards(synthetic_db, fake_youtube, tmp_path, monkeypatch)
     # with a key: one collection pass, then a note to come back tomorrow
     monkeypatch.setattr(cli, "settings", dataclasses.replace(keyless, api_key="fake"))
     monkeypatch.setattr(cli, "_client", lambda quota_budget: YouTubeClient(service=fake_youtube))
-    r = runner.invoke(cli.app, ["benchmark", "--db", str(tmp_path / "real.db"),
-                                "--min-videos", "100000", "--region", "US"])  # fmt: skip
+    args = ["benchmark", "--db", str(tmp_path / "real.db"), "--min-videos", "100000",
+            "--region", "US", "--no-enrich"]  # fmt: skip
+    r = runner.invoke(cli.app, args)
     assert r.exit_code == 0, r.output
     assert "run this again tomorrow" in r.output

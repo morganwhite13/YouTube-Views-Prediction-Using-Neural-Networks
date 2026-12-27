@@ -101,6 +101,9 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   flagging groups that miss 80% by more than their noise.
 - The `ocr` extra installs on Python 3.13 (RapidOCR's newest release there is 1.2.x; the
   extra asked for 1.3+), and CI now tests 3.13 as well as 3.10 and 3.12.
+- Tests are now guaranteed offline: a session fixture refuses any connection or DNS lookup
+  beyond this machine (proxy variables cleared) and fails the test that tried. It caught
+  `benchmark` reaching youtube.com from its CLI test; `benchmark` gains `--no-enrich`.
 - Property-based tests (Hypothesis) fuzz predictions, age monotonicity, JSON round-trips,
   publish-time grids in every timezone and the API with random JSON.
 - Data: a legacy import no longer overwrites fresher rows; `refresh` saves after each batch so

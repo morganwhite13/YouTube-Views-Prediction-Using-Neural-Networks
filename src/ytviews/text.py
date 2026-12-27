@@ -171,7 +171,7 @@ class FineTunedSentenceEncoder(SentenceTransformerEncoder):
                 opt.zero_grad()
                 loss.backward()
                 opt.step()
-                losses.append(float(loss))
+                losses.append(loss.item())
             self.history.append(float(np.mean(losses)))
         self._tuned = model.eval()
         return self
