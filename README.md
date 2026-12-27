@@ -400,7 +400,7 @@ setup if you want a like-for-like run.
 | `ytviews backtest` | rolling-origin evaluation over several time cutoffs |
 | `ytviews models` | trained models side by side |
 | `ytviews experiments` | the experiment log: settings and scores of every training run |
-| `ytviews train` | `--split time\|channel\|random`, `--encoder auto\|sbert\|sbert-multi\|tfidf`, `--image-encoder auto\|clip\|stats\|none`, `--config` |
+| `ytviews train` | `--split time\|channel\|random`, `--encoder auto\|sbert\|sbert-ft\|sbert-multi\|tfidf`, `--image-encoder auto\|clip\|stats\|none` (add `+ocr` for thumbnail text), `--config` |
 | `ytviews plan` | everything at once for a draft: best title, thumbnail and time, predicted together (`--html`) |
 | `ytviews predict` / `compare` | single prediction + trajectory / rank candidate titles |
 | `ytviews explain` | what pushes a prediction up or down |
@@ -450,7 +450,15 @@ src/ytviews/
   backtest.py    rolling-origin evaluation
   monitor.py     accuracy on videos newer than the model
   channel_report.py  per-channel HTML report
-  planner.py     plan a video: titles, thumbnails, publish slot combined
+  planner.py     plan a video: titles, thumbnails, publish slot combined; schedule; calendar
+  blend.py       network + LightGBM blend (no PyTorch needed)
+  onnx_backend.py ONNX export and torch-free inference
+  ocr.py         thumbnail-text features (RapidOCR)
+  compare.py     compare two models on unseen videos; the retrain gate
+  digest.py      weekly Markdown summary of a channel
+  competitors.py your channel next to others
+  benchmark.py   real-data benchmark: collect, train on two splits, write results
+  drafts.py      saved drafts for the web app
   cache.py       on-disk cache for sentence-transformer / CLIP embeddings
   suggest.py     rule-based + Claude title ideas, ranked by the model
   tune.py        hyperparameter search
@@ -460,8 +468,10 @@ src/ytviews/
   cli.py         `ytviews` command
 app/streamlit_app.py   web UI
 notebooks/             executed walkthrough (rebuild: python notebooks/build_walkthrough.py)
-.github/workflows/     CI (Python 3.10 + 3.12) and the scheduled data collection
+.github/workflows/     CI (Python 3.10, 3.12, 3.13), docs site, PyPI release, scheduled collection
 Dockerfile             API image (also runs the web UI)
+Dockerfile.serve       slim API image that serves an ONNX export without PyTorch
+mkdocs.yml, docs/      documentation site (CLI reference generated from the code)
 tests/                 offline test-suite (fake API, synthetic data)
 legacy/                the original v1 project, untouched, plus a corrected copy
                        (projectFinal_fixed.py, README_fixed.md)

@@ -25,7 +25,9 @@ CI runs the same checks on Python 3.10, 3.12 and 3.13.
 
 - **Tests stay offline.** The YouTube API and the Claude API are faked in `tests/conftest.py`
   and `tests/test_suggest.py`; synthetic data comes from `ytviews.synthetic`. A test that needs
-  the network or a downloaded model doesn't belong in the default suite.
+  the network or a downloaded model doesn't belong in the default suite. This is enforced: a
+  fixture in `tests/conftest.py` refuses connections and DNS lookups beyond localhost and fails
+  the test that tried, even if the code under test swallowed the error.
 - **No leakage.** Anything fitted from data (scalers, vocabularies, encoders, blend weights,
   hyperparameters) is fitted on training rows only. Features must be knowable before a video is
   published, plus its age. New features need a test that proves this, like the ones in
