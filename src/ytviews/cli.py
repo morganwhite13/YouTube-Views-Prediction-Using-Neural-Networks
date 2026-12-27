@@ -1598,6 +1598,20 @@ def report(
     typer.echo(path.read_text())
 
 
+def _promote(candidate: Path, model: Path) -> None:
+    """Swap a freshly trained model folder in for the current one.
+
+    Two renames instead of delete-then-rename: the folder is never half-deleted while a server
+    (`ytviews serve`, the app) may be reading it.
+    """
+    retired = model.with_name(f".{model.name}-retired")
+    if retired.exists():
+        shutil.rmtree(retired)
+    model.rename(retired)
+    candidate.rename(model)
+    shutil.rmtree(retired)
+
+
 @app.command()
 def update(
     db: DbOpt = settings.db_path,
@@ -1672,15 +1686,26 @@ def update(
     step("Checking the model")
     df_all = _load_training_frame(db)
     existing = None
+    old: dict = {}  # the current model's settings, reused for a retrain
     reason = "--retrain always" if retrain == "always" else None
+    unloadable = False
     try:
         existing = Predictor.load(model)
+        old = existing.meta
     except FileNotFoundError:
         reason = reason or f"no model at {model}"
-    outdated = existing is not None and existing.features.outdated
+    except Exception as exc:  # noqa: BLE001 - e.g. saved by a ytviews whose classes changed
+        unloadable = True
+        typer.echo(f"the model at {model} could not be loaded ({type(exc).__name__}: {exc})")
+        try:
+            old = json.loads((model / "meta.json").read_text())
+        except (OSError, ValueError):
+            old = {}
+    outdated = unloadable or (existing is not None and existing.features.outdated)
     if outdated:
         # it can't predict at all, so neither the monitor nor the keep-better check can run
-        typer.echo("the model was trained by an older ytviews with different features")
+        if not unloadable:
+            typer.echo("the model was trained by an older ytviews with different features")
         if retrain == "never":
             raise typer.BadParameter(
                 "the model must be retrained to work with this ytviews version; run without "
@@ -1705,15 +1730,16 @@ def update(
         from .pipeline import run_experiment
         from .train import TrainConfig
 
-        old = existing.meta if existing is not None else {}
         cfg = TrainConfig()
         if old.get("train_config"):
             from .tune import config_from_dict
 
             cfg = config_from_dict(old["train_config"])
-        # With a model to replace, train next to it and swap only if the new one isn't worse.
+        # With a model to replace, train next to it and swap it in whole (and, for a working
+        # model, only if the new one isn't worse): a crash never leaves a mix of old and new files.
         gated = existing is not None and not outdated and existing.target == "views" and keep_better
-        target_dir = model.with_name(f".{model.name}-candidate") if gated else model
+        replacing = model.exists()
+        target_dir = model.with_name(f".{model.name}-candidate") if replacing else model
         if target_dir != model and target_dir.exists():
             shutil.rmtree(target_dir)
         meta = run_experiment(
@@ -1735,14 +1761,7 @@ def update(
             else:
                 typer.echo("no held-out videos the current model hasn't seen; can't compare")
             if should_promote(check):
-                # two renames instead of delete-then-rename: the folder is never half-deleted
-                # while a server (`ytviews serve`, the app) may be reading it
-                retired = model.with_name(f".{model.name}-retired")
-                if retired.exists():
-                    shutil.rmtree(retired)
-                model.rename(retired)
-                target_dir.rename(model)
-                shutil.rmtree(retired)
+                _promote(target_dir, model)
                 typer.echo(f"saved to {model} ({meta['elapsed_s']}s)")
             else:
                 shutil.rmtree(target_dir)
@@ -1751,6 +1770,8 @@ def update(
                     fg="yellow",
                 )
         else:
+            if replacing:
+                _promote(target_dir, model)
             typer.echo(f"saved to {model} ({meta['elapsed_s']}s)")
     else:
         typer.echo("no retraining needed")

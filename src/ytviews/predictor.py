@@ -32,14 +32,17 @@ _STAMPED_FILES = (MODEL_FILE, FEATURES_FILE, META_FILE, GBM_FILE,
 
 
 def model_is_outdated(path: str | Path) -> bool:
-    """True if the model at ``path`` was saved by an older ytviews with a different feature set
-    (it can't predict until retrained). Only reads its feature builder, not the network."""
+    """True if the model at ``path`` was saved by an older ytviews with a different feature set,
+    or one whose saved classes no longer load at all (either way it can't predict until
+    retrained, which ``ytviews update`` does). Only reads its feature builder, not the network."""
     import joblib
 
     try:
         features = joblib.load(Path(path) / FEATURES_FILE)
-    except Exception:  # noqa: BLE001 - missing or unreadable: not this check's to report
+    except OSError:  # missing or unreadable: not this check's to report
         return False
+    except Exception:  # noqa: BLE001 - unpickling failed: saved by an incompatible ytviews
+        return True
     return bool(getattr(features, "outdated", False))
 
 

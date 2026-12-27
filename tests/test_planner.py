@@ -444,3 +444,23 @@ def test_update_retrains_a_model_from_an_older_feature_set(trained, synthetic_db
     assert "older feature set" in r.output
     assert not joblib.load(model / "features.joblib").outdated
     assert not (tmp_path / ".model-candidate").exists()
+
+
+def test_update_retrains_a_model_that_no_longer_loads(trained, synthetic_db, tmp_path):
+    from ytviews.predictor import Predictor, model_is_outdated
+
+    model = tmp_path / "model"
+    shutil.copytree(trained[0], model)
+    _retrain_quickly(model)
+    (model / "features.joblib").write_bytes(b"saved by a ytviews whose classes changed")
+    assert model_is_outdated(model)  # doctor and models flag it
+    args = ["update", "--db", str(synthetic_db), "--model", str(model), "--no-fetch",
+            "--no-enrich", "--reports", str(tmp_path / "reports")]  # fmt: skip
+    r = runner.invoke(app, [*args, "--retrain", "never"])
+    assert r.exit_code != 0 and "must be retrained" in r.output
+    r = runner.invoke(app, [*args, "--retrain", "auto"])
+    assert r.exit_code == 0, r.output
+    assert "could not be loaded" in r.output
+    Predictor.load(model)  # works again
+    assert not (tmp_path / ".model-candidate").exists()
+    assert not (tmp_path / ".model-retired").exists()

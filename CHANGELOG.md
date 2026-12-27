@@ -203,6 +203,10 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - Digest: a period of 30 days or more lists uploads older than 30 days (it said none had a
   snapshot), with the forecast horizon in the header; with `--end`, the subscriber count and
   change ignore channel snapshots from after the period.
+- `ytviews update` also retrains a model that no longer loads at all (saved by a ytviews whose
+  classes changed), reusing the settings in its `meta.json`, and `doctor`/`models` flag it.
+  Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
+  interrupted run never leaves a mix of old and new files.
 
 **Packaging**
 - ONNX backend: `ytviews export-onnx` exports the network ensemble; `Predictor.load(...,
