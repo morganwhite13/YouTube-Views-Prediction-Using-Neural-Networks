@@ -111,6 +111,10 @@ RANGE_CHECKS: dict[str, tuple[str, Any]] = {
 }
 
 
+class OutdatedModelError(RuntimeError):
+    """A saved model was fitted by an older ytviews with different features; retrain it."""
+
+
 def log_views(views: Any) -> Any:
     return np.log1p(np.clip(views, 0, None))
 
@@ -593,7 +597,7 @@ class FeatureBuilder:
         if not self.fitted:
             raise RuntimeError("FeatureBuilder must be fitted first")
         if self.outdated:
-            raise RuntimeError(
+            raise OutdatedModelError(
                 "This model was trained with an older version of ytviews that used different "
                 "features. Retrain it with `ytviews train`."
             )

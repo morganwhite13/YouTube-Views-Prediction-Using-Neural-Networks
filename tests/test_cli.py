@@ -116,3 +116,25 @@ def test_doctor_models_backtest(trained, synthetic_db, tmp_path, monkeypatch):
     assert {"neural net", "lightgbm", "channel heuristic"} <= set(res["model"])
     summary = summarise(res)
     assert summary["folds"].eq(2).all() and summary["mae_log_mean"].is_monotonic_increasing
+
+
+def test_main_reports_an_outdated_model_in_one_line(trained, tmp_path, monkeypatch, capsys):
+    import shutil
+    import sys
+
+    import joblib
+    import pytest
+
+    from ytviews.cli import main
+
+    model = tmp_path / "old"
+    shutil.copytree(trained[0], model)
+    fb = joblib.load(model / "features.joblib")
+    fb.feature_names_ = fb.feature_names_[:-1]
+    joblib.dump(fb, model / "features.joblib")
+    monkeypatch.setattr(sys, "argv", ["ytviews", "predict", "--model", str(model), "--title", "x"])
+    with pytest.raises(SystemExit) as exit_info:
+        main()
+    assert exit_info.value.code == 1
+    err = capsys.readouterr().err
+    assert "older version of ytviews" in err and "Traceback" not in err

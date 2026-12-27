@@ -58,7 +58,7 @@ Changelog = "https://github.com/morganwhite13/YouTube-Views-Prediction-Using-Neu
 Issues = "https://github.com/morganwhite13/YouTube-Views-Prediction-Using-Neural-Networks/issues"
 
 [project.scripts]
-ytviews = "ytviews.cli:app"
+ytviews = "ytviews.cli:main"
 
 [tool.setuptools.dynamic]
 version = { attr = "ytviews.__version__" }

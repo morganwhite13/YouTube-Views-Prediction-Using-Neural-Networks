@@ -1878,3 +1878,14 @@ def demo(
 
 if __name__ == "__main__":  # pragma: no cover
     app()
+
+
+def main() -> None:
+    """The ``ytviews`` command: :data:`app`, with an outdated model reported in one line."""
+    from .features import OutdatedModelError
+
+    try:
+        app()
+    except OutdatedModelError as exc:
+        typer.secho(f"Error: {exc} (Or run `ytviews update`.)", fg="red", err=True)
+        raise SystemExit(1) from None
