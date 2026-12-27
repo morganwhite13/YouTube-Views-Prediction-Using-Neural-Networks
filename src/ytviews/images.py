@@ -65,12 +65,16 @@ def _cached_stats(path: Any) -> np.ndarray | None:
     except (OSError, ValueError, TypeError):
         return None
     key = (str(path), st.st_mtime_ns, st.st_size)
-    if key not in _STATS_MEMO:
-        if len(_STATS_MEMO) >= _STATS_MEMO_MAX:
-            _STATS_MEMO.clear()
-        img = _open(path)
-        _STATS_MEMO[key] = None if img is None else image_stats(img)
-    return _STATS_MEMO[key]
+    try:
+        return _STATS_MEMO[key]
+    except KeyError:
+        pass
+    img = _open(path)
+    stats = None if img is None else image_stats(img)
+    if len(_STATS_MEMO) >= _STATS_MEMO_MAX:
+        _STATS_MEMO.clear()
+    _STATS_MEMO[key] = stats
+    return stats  # not re-read from the memo: another API thread may clear it meanwhile
 
 
 def image_stats(img) -> np.ndarray:
