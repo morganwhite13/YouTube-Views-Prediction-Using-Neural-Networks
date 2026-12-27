@@ -54,6 +54,20 @@ def test_missing_model_is_503(tmp_path):
     assert r.status_code == 503
 
 
+def test_model_from_an_older_feature_set_is_503_with_a_reason(trained, tmp_path):
+    import shutil
+
+    import joblib
+
+    model = tmp_path / "old"
+    shutil.copytree(trained[0], model)
+    fb = joblib.load(model / "features.joblib")
+    fb.feature_names_ = fb.feature_names_[:-1]
+    joblib.dump(fb, model / "features.joblib")
+    r = TestClient(create_app(model)).post("/predict", json=VIDEO)
+    assert r.status_code == 503 and "older ytviews" in r.json()["detail"]
+
+
 def test_track_and_publish_times(client):
     r = client.post("/track", json={"video": VIDEO, "observed_views": 5000, "observed_hours": 12})
     assert r.status_code == 200, r.text

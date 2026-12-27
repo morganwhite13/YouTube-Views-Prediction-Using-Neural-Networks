@@ -230,6 +230,12 @@ def create_app(
                 raise HTTPException(
                     503, "No trained model is available; train one with `ytviews train`."
                 ) from exc
+        if state["p"].features.outdated:  # it would fail on every request with a bare 500
+            raise HTTPException(
+                503,
+                "The model was trained by an older ytviews version with different features; "
+                "retrain it with `ytviews train` or `ytviews update`.",
+            )
         return state["p"]
 
     @api.get("/health")
