@@ -55,3 +55,19 @@ def test_app_plan_flow_shows_every_step(trained, monkeypatch, tmp_path):
     from ytviews.drafts import load_drafts
 
     assert any(name.endswith("(plan)") for name in load_drafts(tmp_path / "drafts.json"))
+
+
+def test_app_explains_a_model_from_an_older_feature_set(trained, monkeypatch, tmp_path):
+    import shutil
+
+    import joblib
+
+    model = tmp_path / "old"
+    shutil.copytree(trained[0], model)
+    fb = joblib.load(model / "features.joblib")
+    fb.feature_names_ = fb.feature_names_[:-1]
+    joblib.dump(fb, model / "features.joblib")
+    monkeypatch.setenv("YTVIEWS_MODEL", str(model))
+    at = AppTest.from_file(str(APP), default_timeout=60).run()
+    assert not at.exception
+    assert any("older ytviews" in e.value for e in at.error)

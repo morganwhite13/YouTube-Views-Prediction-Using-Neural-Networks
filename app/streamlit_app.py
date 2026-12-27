@@ -84,6 +84,12 @@ with st.sidebar:
     except FileNotFoundError as exc:
         st.error(str(exc))
         st.stop()
+    if predictor.features.outdated:  # every prediction would fail with a traceback
+        st.error(
+            "This model was trained by an older ytviews version with different features. "
+            "Retrain it with `ytviews train` or `ytviews update`."
+        )
+        st.stop()
     meta = predictor.meta
     ds = meta.get("dataset", {})
     st.caption(
