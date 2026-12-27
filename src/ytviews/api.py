@@ -263,8 +263,14 @@ def create_app(
             if state.get("pending") != stamp:  # new files: wait until they stay the same...
                 age = model_files_age(model_path)
                 # ...unless they were finished a while ago (a retrain overnight, before this
-                # request); a time in the future (clock skew) doesn't count as finished
-                settled = age is not None and age >= RELOAD_SETTLE_S
+                # request). Not if files went missing (deleting one doesn't touch the others'
+                # times, so a save or swap may be under way), nor for times in the future (clock
+                # skew); the margin covers file systems that store whole or even seconds.
+                lost = any(
+                    old != "-" and new == "-"
+                    for old, new in zip(state["stamp"].split("."), stamp.split("."), strict=True)
+                )
+                settled = not lost and age is not None and age >= RELOAD_SETTLE_S + 2
                 state.update(pending=stamp, pending_since=now - RELOAD_SETTLE_S * settled)
                 if not settled:
                     return cached

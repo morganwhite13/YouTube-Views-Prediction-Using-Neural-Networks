@@ -277,3 +277,22 @@ def test_a_retrain_finished_before_the_next_request_is_served_by_it(trained, tmp
     joblib.dump(gbm | {"weight": 0.5}, model / "gbm.joblib")
     monkeypatch.setattr(ytviews.api, "model_files_age", lambda path: -300.0)
     assert client.post("/predict", json=VIDEO).json()["prediction"]["median"] == second
+
+
+def test_old_files_are_not_loaded_at_once_when_others_went_missing(trained, tmp_path, monkeypatch):
+    import shutil
+
+    import ytviews.api
+    from ytviews.predictor import Predictor
+
+    model = tmp_path / "m"
+    shutil.copytree(trained[0], model)
+    client = TestClient(create_app(model))
+    assert client.post("/predict", json=VIDEO).status_code == 200
+    loads = []
+    real = Predictor.load
+    monkeypatch.setattr(Predictor, "load", lambda *a, **k: loads.append(1) or real(*a, **k))
+    monkeypatch.setattr(ytviews.api, "model_files_age", lambda path: 3600.0)
+    (model / "gbm.joblib").unlink()  # a save or swap under way: the rest look old
+    assert client.post("/predict", json=VIDEO).status_code == 200
+    assert loads == []  # waits for the files to settle instead of loading a network without GBM

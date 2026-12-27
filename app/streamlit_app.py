@@ -30,7 +30,8 @@ def _model_key(path: str) -> str:
     return f"{path}::{model_stamp(path)}"
 
 
-@st.cache_resource(max_entries=1)  # a reloaded model replaces the old one in memory
+# A few entries: sessions may use different model folders; old versions of one get evicted.
+@st.cache_resource(max_entries=3)
 def load_model(key: str) -> Predictor:
     return Predictor.load(key.split("::")[0])
 
