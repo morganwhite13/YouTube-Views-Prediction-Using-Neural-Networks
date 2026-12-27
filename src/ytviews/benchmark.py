@@ -48,7 +48,7 @@ def collect_dataset(
     try:
         total += collect_channels(client, store, DEFAULT_SEED_CHANNELS, skip_fresh_days=1.0,
                                   max_videos_per_channel=videos_per_channel, **filters)  # fmt: skip
-        total += collect_trending(client, store, regions=list(regions),
+        total += collect_trending(client, store, regions=list(regions), skip_fresh_days=1.0,
                                   max_videos_per_channel=videos_per_channel, **filters)  # fmt: skip
     except QuotaExceeded as exc:
         log(f"Stopped collecting: {exc}")

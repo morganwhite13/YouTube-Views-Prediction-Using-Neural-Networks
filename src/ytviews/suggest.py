@@ -111,10 +111,11 @@ def rule_based_variants(title: str) -> list[str]:
         topic = _FORMAT_SUFFIX.sub("", core) or core
     if topic and not _COMPARISON.search(topic):
         out += [t.format(core=topic) for t in templates]
-    plain = [w for w in core.split() if w.isalpha() and w == w[:1].upper() + w[1:].lower()]
+    words = core.split()
+    plain = [i for i, w in enumerate(words) if w.isalpha() and w == w[:1].upper() + w[1:].lower()]
     if plain:
-        longest = max(plain, key=len)
-        out.append(core.replace(longest, longest.upper(), 1))  # one emphasised word
+        i = max(plain, key=lambda j: len(words[j]))  # one emphasised word (the whole word)
+        out.append(" ".join(words[:i] + [words[i].upper()] + words[i + 1 :]))
     if core != title.strip():
         out.append(core)  # draft without episode numbers / brackets, or title-cased
     return [t for t in dict.fromkeys(out) if t and len(t) <= 100 and t != title.strip()]
@@ -134,7 +135,6 @@ def claude_variants(
     except ImportError:
         log.warning("anthropic is not installed; run `pip install ytviews[llm]`")
         return []
-    client = client or anthropic.Anthropic()
     category = CATEGORY_NAMES.get(str(category_id), "")
     prompt = (
         f"Suggest {n} alternative YouTube titles for this video.\n\n"
@@ -152,6 +152,7 @@ def claude_variants(
         "additionalProperties": False,
     }
     try:
+        client = client or anthropic.Anthropic()
         response = client.beta.messages.create(
             model=CLAUDE_MODEL,
             max_tokens=4000,
@@ -165,6 +166,9 @@ def claude_variants(
         return []
     except anthropic.APIStatusError as exc:
         log.warning("Claude API error %s: %s", exc.status_code, exc.message)
+        return []
+    except (anthropic.AnthropicError, TypeError) as exc:  # TypeError: no API key configured
+        log.warning("Could not use the Claude API (is ANTHROPIC_API_KEY set?): %s", exc)
         return []
     if response.stop_reason == "refusal":
         log.warning("Claude declined to suggest titles for this video")

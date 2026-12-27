@@ -260,7 +260,7 @@ with plan_tab:
         )  # fmt: skip
         if k2.button("Save the best version as a draft", width="stretch"):
             fields = _draft_fields() | {"title": plan.best.title}
-            st.toast(f'Saved "{save_draft(f"{plan.best.title} (plan)", fields)}"')
+            st.toast(f'Saved "{save_draft(plan.best.title, fields, suffix=" (plan)")}"')
 
 
 with predict_tab:

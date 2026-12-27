@@ -127,6 +127,7 @@ def collect_trending(
     expand_channels: bool = True,
     max_videos_per_channel: int = 30,
     progress: Callable[[str], None] | None = None,
+    skip_fresh_days: float = 0,
     **filters: Any,
 ) -> int:
     """Store trending videos and (optionally) the recent back-catalogue of their channels.
@@ -152,6 +153,7 @@ def collect_trending(
             max_videos_per_channel=max_videos_per_channel,
             source="trending-channel",
             progress=progress,
+            skip_fresh_days=skip_fresh_days,
             **filters,
         )
     else:

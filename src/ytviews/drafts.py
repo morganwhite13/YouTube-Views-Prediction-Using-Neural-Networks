@@ -8,12 +8,15 @@ file stays readable and survives app and model changes.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import tempfile
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+log = logging.getLogger(__name__)
 
 MAX_DRAFTS = 200
 MAX_NAME = 80
@@ -28,23 +31,45 @@ def drafts_path() -> Path:
 
 def load_drafts(path: Path | None = None) -> dict[str, dict[str, Any]]:
     """Name -> fields, newest first. A missing or unreadable file is no drafts."""
-    path = path or drafts_path()
     try:
-        data = json.loads(path.read_text())
+        return _read(path or drafts_path())
     except (OSError, ValueError):
         return {}
-    if not isinstance(data, dict):
+
+
+def _read(path: Path) -> dict[str, dict[str, Any]]:
+    """Like :func:`load_drafts`, but only a missing file is no drafts: before a save rewrites the
+    file, an unreadable one (locked, a bad encoding) raises rather than being replaced, and a
+    corrupt one is kept beside it."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    try:
+        data = json.loads(text)
+        if not isinstance(data, dict):
+            raise ValueError("not a JSON object")
+    except ValueError:
+        backup = path.with_name(path.name + ".corrupt")
+        os.replace(path, backup)
+        log.warning("%s could not be read; kept it as %s and started afresh", path, backup)
         return {}
     return _newest_first({str(k): v for k, v in data.items() if isinstance(v, dict)})
 
 
-def save_draft(name: str, fields: dict[str, Any], path: Path | None = None) -> str:
-    """Save (or overwrite) a draft; returns the name it was saved under."""
+def save_draft(
+    name: str, fields: dict[str, Any], path: Path | None = None, suffix: str = ""
+) -> str:
+    """Save (or overwrite) a draft; returns the name it was saved under.
+
+    ``suffix`` (such as " (plan)") survives the name being shortened to ``MAX_NAME``, so it
+    can't collide with a draft of the same long title.
+    """
     path = path or drafts_path()
     name = " ".join(str(name).split()) or " ".join(str(fields.get("title") or "Untitled").split())
-    name = name[:MAX_NAME]
+    name = name[: MAX_NAME - len(suffix)] + suffix
     with _LOCK:
-        drafts = load_drafts(path)
+        drafts = _read(path)
         drafts[name] = {**fields, "saved_at": datetime.now(timezone.utc).isoformat()}
         _write(path, dict(list(_newest_first(drafts).items())[:MAX_DRAFTS]))
     return name
@@ -53,7 +78,7 @@ def save_draft(name: str, fields: dict[str, Any], path: Path | None = None) -> s
 def delete_draft(name: str, path: Path | None = None) -> bool:
     path = path or drafts_path()
     with _LOCK:
-        drafts = load_drafts(path)
+        drafts = _read(path)
         if name not in drafts:
             return False
         del drafts[name]
@@ -69,7 +94,7 @@ def _write(path: Path, drafts: dict[str, dict[str, Any]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".drafts-", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(drafts, f, indent=2, ensure_ascii=False)
         os.replace(tmp, path)  # never leave a half-written file
     except BaseException:

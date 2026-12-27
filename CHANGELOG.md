@@ -192,6 +192,14 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   some regions) as unknown, instead of marking every video "not a Short". A channel snapshot
   with blank totals (v1 imports keep only subscribers) no longer blanks the channel's views and
   video count.
+- Saved drafts: a corrupt drafts file is kept aside as `drafts.json.corrupt` and an unreadable
+  one stops the save, instead of either being overwritten with just the new draft; the file is
+  UTF-8 on every platform (emoji titles failed on Windows); a plan saved for a long title no
+  longer replaces the draft of the same title.
+- `suggest --llm` without an API key falls back to the rule-based ideas with a warning instead of
+  crashing; the "emphasised word" idea capitalises a whole word ("iPhone PHONES", not "iPHONE");
+  a CSV row without a title is named in the error; `benchmark` doesn't re-collect trending
+  channels it collected in the last day.
 
 **Packaging**
 - ONNX backend: `ytviews export-onnx` exports the network ensemble; `Predictor.load(...,

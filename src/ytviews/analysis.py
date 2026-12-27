@@ -123,8 +123,10 @@ def videos_from_frame(df: pd.DataFrame) -> list[VideoInput]:
         expected = ", ".join(sorted(names))
         raise ValueError(f"unknown columns: {', '.join(unknown)} (expected some of: {expected})")
     videos = []
-    for record in df.to_dict(orient="records"):
+    for row, record in enumerate(df.to_dict(orient="records"), start=2):  # 1 is the header
         kwargs = {k: _parse_cell(k, v) for k, v in record.items()}
+        if not str(kwargs.get("title") or "").strip():
+            raise ValueError(f"row {row} has no title")
         videos.append(VideoInput(**{k: v for k, v in kwargs.items() if v is not None}))
     return videos
 
