@@ -256,6 +256,8 @@ def create_app(
         and if they don't load."""
         stamp = model_stamp(model_path)
         cached = state.get("p")
+        if cached is None and (state.get("unavailable") or (None,))[0] == stamp:
+            raise state["unavailable"][1]  # missing or outdated, and unchanged since: no reload
         if cached is not None:
             if unchanged(stamp):
                 return cached
@@ -295,14 +297,19 @@ def create_app(
             except Exception as exc:  # noqa: BLE001
                 if cached is None:
                     if isinstance(exc, FileNotFoundError | OutdatedModelError):
-                        raise no_model(exc) from exc
+                        state["unavailable"] = (stamp, no_model(exc))
+                        raise state["unavailable"][1] from exc
                     raise
                 if state.get("failed") != stamp:
                     log.warning("Model files changed but didn't load (%s); still serving the "
                                 "previous model until they change again", exc)  # fmt: skip
                 state["failed"] = stamp
                 return cached
-            state.update(p=loaded, stamp=stamp, failed=None, pending=None)
+            if model_stamp(model_path) != stamp:  # changed during the load: may be a mix
+                if cached is not None:
+                    return cached  # the next request sees the new files and waits for them
+                return loaded  # nothing better to serve; not kept, so it's reloaded next time
+            state.update(p=loaded, stamp=stamp, failed=None, pending=None, unavailable=None)
             return loaded
         finally:
             lock.release()

@@ -296,3 +296,60 @@ def test_old_files_are_not_loaded_at_once_when_others_went_missing(trained, tmp_
     (model / "gbm.joblib").unlink()  # a save or swap under way: the rest look old
     assert client.post("/predict", json=VIDEO).status_code == 200
     assert loads == []  # waits for the files to settle instead of loading a network without GBM
+
+
+def test_an_unavailable_model_is_not_reloaded_on_every_request(trained, tmp_path, monkeypatch):
+    import shutil
+
+    import joblib
+
+    from ytviews.predictor import Predictor
+
+    model = tmp_path / "m"
+    shutil.copytree(trained[0], model)
+    fb = joblib.load(model / "features.joblib")
+    fb.feature_names_ = fb.feature_names_[:-1]  # an older feature set
+    joblib.dump(fb, model / "features.joblib")
+    loads = []
+    real = Predictor.load
+    monkeypatch.setattr(Predictor, "load", lambda *a, **k: loads.append(1) or real(*a, **k))
+    client = TestClient(create_app(model))
+    for _ in range(3):
+        assert client.post("/predict", json=VIDEO).status_code == 503
+    assert len(loads) == 1
+
+
+def test_a_model_that_changes_during_its_load_is_not_kept(
+    trained, tmp_path, monkeypatch, instant_settle
+):
+    import shutil
+
+    import joblib
+
+    from ytviews.predictor import Predictor
+
+    model = tmp_path / "m"
+    shutil.copytree(trained[0], model)
+    client = TestClient(create_app(model))
+    first = client.post("/predict", json=VIDEO).json()["prediction"]["median"]
+    gbm = joblib.load(model / "gbm.joblib")
+    gbm["weight"] = 1.0 if gbm["weight"] != 1.0 else 0.0
+    joblib.dump(gbm, model / "gbm.joblib")
+    assert client.post("/predict", json=VIDEO).json()["prediction"]["median"] == first  # seen
+    real = Predictor.load
+    calls = []
+
+    def load_while_a_save_lands(*a, **k):
+        calls.append(1)
+        loaded = real(*a, **k)
+        (model / "meta.json").write_text((model / "meta.json").read_text())  # written meanwhile
+        return loaded
+
+    monkeypatch.setattr(Predictor, "load", load_while_a_save_lands)
+    # the load saw files that changed under it: the working model answers instead
+    assert client.post("/predict", json=VIDEO).json()["prediction"]["median"] == first
+    assert calls == [1]
+    monkeypatch.setattr(Predictor, "load", real)
+    # the files that landed during the load are new files: seen, then loaded once settled
+    assert client.post("/predict", json=VIDEO).json()["prediction"]["median"] == first
+    assert client.post("/predict", json=VIDEO).json()["prediction"]["median"] != first
