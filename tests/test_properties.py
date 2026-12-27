@@ -7,12 +7,14 @@ import os
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, available_timezones
 
+import numpy as np
 import pytest
 
 hypothesis = pytest.importorskip("hypothesis")
 from hypothesis import HealthCheck, given, settings  # noqa: E402
 from hypothesis import strategies as st  # noqa: E402
 
+from ytviews.intervals import widen  # noqa: E402
 from ytviews.predictor import Predictor, VideoInput  # noqa: E402
 
 # More examples locally with YTVIEWS_PROPERTY_EXAMPLES=500 (CI keeps it quick).
@@ -180,3 +182,18 @@ def test_calendars_place_every_video_once_with_the_minimum_gap(predictor, n, min
     local = plan["published_at"].map(lambda t: t.date().toordinal()).to_numpy()
     assert (local[1:] - local[:-1] >= min_gap).all()
     assert plan["published_at"].is_monotonic_increasing
+
+
+@given(
+    st.lists(st.floats(-20, 20), min_size=3, max_size=7).map(sorted),
+    st.floats(-10, 10),
+    st.data(),
+)
+def test_widen_keeps_any_range_ordered_with_the_median_fixed(row, offset, data):
+    m = data.draw(st.integers(1, len(row) - 2))  # the median is never an outer column
+    q = np.array([row])
+    out = widen(q.copy(), m, offset)
+    assert (np.diff(out, axis=1) >= 0).all()
+    assert out[0, m] == q[0, m]
+    if offset >= 0:  # widening never narrows, and moves the outer two by exactly the offset
+        assert np.isclose(out[0, 0], q[0, 0] - offset) and np.isclose(out[0, -1], q[0, -1] + offset)
