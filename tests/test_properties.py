@@ -134,3 +134,49 @@ def _client(path, test_client, create_app):
     if path not in _clients:
         _clients[path] = test_client(create_app(path))
     return _clients[path]
+
+
+@SETTINGS
+@given(
+    video=videos,
+    observed=st.floats(0, 1e9, allow_nan=False),
+    age=st.floats(1 / 24, 400, allow_nan=False),
+)
+def test_live_forecasts_are_ordered_and_never_below_what_is_seen(predictor, video, observed, age):
+    nc = predictor.track(video, observed, age)
+    f = nc.forecast
+    assert (f["days"] > age).all() or len(f) == 1
+    for col in ("low", "median", "high"):
+        assert f[col].map(math.isfinite).all() and (f[col] >= observed).all()
+        assert f[col].is_monotonic_increasing
+    assert (f["low"] <= f["median"] * (1 + 1e-9)).all()
+    assert (f["median"] <= f["high"] * (1 + 1e-9)).all()
+
+
+@settings(max_examples=max(EXAMPLES // 4, 5), deadline=None,
+          suppress_health_check=[HealthCheck.function_scoped_fixture])  # fmt: skip
+@given(video=videos)
+def test_explanations_add_up_to_the_prediction(predictor, video):
+    ex = predictor.explain(video)
+    total = math.log1p(ex.predicted_views) - math.log1p(ex.baseline_views)
+    assert math.isclose(float(ex.effects["log_effect"].sum()), total, abs_tol=1e-6)
+
+
+@settings(max_examples=max(EXAMPLES // 8, 3), deadline=None,
+          suppress_health_check=[HealthCheck.function_scoped_fixture])  # fmt: skip
+@given(
+    n=st.integers(1, 4),
+    min_gap=st.integers(1, 3),
+    days=st.integers(1, 10),
+    tz=st.sampled_from(["UTC", "America/New_York", "Asia/Kathmandu", "Australia/Lord_Howe"]),
+)
+def test_calendars_place_every_video_once_with_the_minimum_gap(predictor, n, min_gap, days, tz):
+    from ytviews.planner import calendar
+
+    vids = [VideoInput(title=f"Video {i}", subscribers=1000 * (i + 1)) for i in range(n)]
+    plan = calendar(predictor, vids, timezone_name=tz, days=days, min_gap_days=min_gap,
+                    start=datetime(2030, 3, 1, tzinfo=timezone.utc))  # fmt: skip
+    assert sorted(plan["title"]) == sorted(v.title for v in vids)
+    local = plan["published_at"].map(lambda t: t.date().toordinal()).to_numpy()
+    assert (local[1:] - local[:-1] >= min_gap).all()
+    assert plan["published_at"].is_monotonic_increasing

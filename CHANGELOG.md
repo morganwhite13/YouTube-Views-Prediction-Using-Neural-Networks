@@ -114,7 +114,9 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   MAE 0.511/0.509 with coverage 80%/83%, backtest 0.622 ± 0.094. Slightly above the previous
   0.493, which the since-fixed leaks had flattered.
 - Property-based tests (Hypothesis) fuzz predictions, age monotonicity, JSON round-trips,
-  publish-time grids in every timezone and the API with random JSON.
+  publish-time grids in every timezone, the API with random JSON, live forecasts (ordered,
+  never below the views seen), explanations (effects add up to the prediction) and calendars
+  (every video once, minimum gap kept, in odd timezones).
 - Data: a legacy import no longer overwrites fresher rows; `refresh` saves after each batch so
   a quota error keeps the work done; snapshot times are stored in UTC; interrupted thumbnail
   downloads leave no partial file; channel averages leave out the video's own views.
