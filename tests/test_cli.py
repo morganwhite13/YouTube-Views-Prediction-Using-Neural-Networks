@@ -195,3 +195,34 @@ def test_backtest_cli_prints_folds_and_writes_csv(synthetic_db, tmp_path):
     assert "MAE (log) per fold:" in r.output and "Across folds:" in r.output
     folds = pd.read_csv(csv)
     assert set(folds["fold"]) == {1, 2} and "neural net" in set(folds["model"])
+
+
+def test_compare_thumbnails_and_channel_report_cli(trained, synthetic_db, synthetic_df, tmp_path):
+    from typer.testing import CliRunner
+
+    from ytviews.cli import app
+    from ytviews.synthetic import render_thumbnail
+
+    model = str(trained[0])
+    good, bad = tmp_path / "good.png", tmp_path / "bad.png"
+    render_thumbnail(1.5, 0.3, 0, good)
+    render_thumbnail(-1.5, 0.3, 0, bad)
+    cli = CliRunner()
+    r = cli.invoke(app, ["compare-thumbnails", str(good), str(bad), "--title", "My video",
+                         "--subscribers", "50000", "--model", model])  # fmt: skip
+    assert r.exit_code == 0, r.output
+    lines = [ln for ln in r.output.splitlines() if ln[:2] in ("1.", "2.")]
+    assert len(lines) == 2 and "100% of best" in lines[0]
+    r = cli.invoke(app, ["compare-thumbnails", str(tmp_path / "nope.png"), "--title", "x",
+                         "--model", model])  # fmt: skip
+    assert r.exit_code != 0 and "not found" in r.output
+
+    channel = synthetic_df["channel_id"].iloc[0]
+    out = tmp_path / "report.html"
+    base = ["channel-report", "--db", str(synthetic_db), "--model", model, "--out", str(out)]
+    r = cli.invoke(app, [*base, "--channel-id", channel])
+    assert r.exit_code == 0 and "Channel Report</title>" in out.read_text(), r.output
+    r = cli.invoke(app, [*base, "--channel-id", "nope"])
+    assert r.exit_code != 0
+    r = cli.invoke(app, [*base, "--channel-id", channel, "--timezone", "Mars/Base"])
+    assert r.exit_code != 0
