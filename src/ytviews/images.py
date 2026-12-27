@@ -15,6 +15,7 @@ features and ``missing=True``, so a model can be used with or without a thumbnai
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from collections.abc import Sequence
 from pathlib import Path
@@ -45,6 +46,31 @@ def _open(path: Any):
             return img.convert("RGB")
     except (OSError, ValueError):
         return None
+
+
+# A training run transforms the same thumbnails many times (splits, augmented copies, the blend
+# choice, the refit, every tuning trial): decoding each again was over 40% of a training run.
+# Statistics are remembered per file, keyed by path, modification time and size, so an edited
+# or replaced file is read again.
+_STATS_MEMO: dict[tuple, np.ndarray | None] = {}
+_STATS_MEMO_MAX = 200_000
+
+
+def _cached_stats(path: Any) -> np.ndarray | None:
+    """:func:`image_stats` of the image at ``path`` (None if unreadable), remembered."""
+    if path is None or (isinstance(path, float) and np.isnan(path)) or not str(path):
+        return None
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError, TypeError):
+        return None
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    if key not in _STATS_MEMO:
+        if len(_STATS_MEMO) >= _STATS_MEMO_MAX:
+            _STATS_MEMO.clear()
+        img = _open(path)
+        _STATS_MEMO[key] = None if img is None else image_stats(img)
+    return _STATS_MEMO[key]
 
 
 def image_stats(img) -> np.ndarray:
@@ -174,9 +200,9 @@ class ImageStatsEncoder:
         missing = np.ones(len(paths), dtype=bool)
         present: list[int] = []
         for i, p in enumerate(paths):
-            img = _open(p)
-            if img is not None:
-                out[i, :STATS_DIM] = image_stats(img)
+            stats = _cached_stats(p)
+            if stats is not None:
+                out[i, :STATS_DIM] = stats
                 missing[i] = False
                 present.append(i)
         if getattr(self, "faces", False) and present:

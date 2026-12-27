@@ -113,6 +113,9 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - README results regenerated with the current code (tuned, two seeds, 4-fold backtest): blend
   MAE 0.511/0.509 with coverage 80%/83%, backtest 0.622 ± 0.094. Slightly above the previous
   0.493, which the since-fixed leaks had flattered.
+- Training ~40% faster (51 → 31 s on the synthetic set): thumbnail statistics are remembered per
+  file for the run instead of being decoded again for every split, augmented copy, blend choice
+  and refit (20,000 decodes, 43% of the time). Results are unchanged.
 - Property-based tests (Hypothesis) fuzz predictions, age monotonicity, JSON round-trips,
   publish-time grids in every timezone, the API with random JSON, live forecasts (ordered,
   never below the views seen), explanations (effects add up to the prediction) and calendars

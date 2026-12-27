@@ -124,3 +124,32 @@ def test_constant_columns_are_not_blown_up():
     x = np.array([[0.0, 1.0], [0.0, 3.0], [0.0, 5.0]])
     std = _safe_std(x)
     assert std[0] == 1.0 and np.isclose(std[1], x[:, 1].std())
+
+
+def test_image_stats_are_remembered_until_the_file_changes(tmp_path):
+    import os
+
+    import numpy as np
+    from PIL import Image
+
+    from ytviews import images
+
+    path = tmp_path / "t.png"
+    Image.new("RGB", (64, 36), (20, 20, 20)).save(path)
+    enc = images.ImageStatsEncoder()
+    first, missing = enc.transform([str(path), None, str(tmp_path / "nope.png")])
+    assert missing.tolist() == [False, True, True]
+    with Image.open(path) as im:
+        assert np.allclose(first[0], images.image_stats(im.convert("RGB")))
+    calls = []
+    real = images.image_stats
+    images.image_stats = lambda img: calls.append(1) or real(img)
+    try:
+        again, _ = enc.transform([str(path)] * 5)
+        assert not calls and np.allclose(again, first[0])  # served from memory
+        Image.new("RGB", (64, 36), (240, 240, 240)).save(path)  # edited: read again
+        os.utime(path, ns=(10**18, 10**18))
+        changed, _ = enc.transform([str(path)])
+        assert calls and not np.allclose(changed[0], first[0])
+    finally:
+        images.image_stats = real
