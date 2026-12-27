@@ -380,8 +380,10 @@ have the least training data, and best in the latest; the channel heuristic bare
 
 On the synthetic data the network recovers what was planted: channel size first, then channel
 history and video age (how far into its launch curve a video is), then title wording and
-thumbnail design. It also finds the planted publish-time
-effect (weekends +7%, afternoons +30% vs nights, slightly weaker than planted). For comparison, v1 reported a log-scale MAE
+thumbnail design. It finds the planted publish-time effect only partly: US afternoons and
+evenings +24% over nights (planted +42%) and weekends +3% (planted +16%), averaged over two seeds
+and nine example videos. Timing is a small effect next to channel size and history, so treat
+`ytviews when` as a tie-breaker. For comparison, v1 reported a log-scale MAE
 of 1.73 on 552 videos, with a random split and no baseline. That number isn't comparable to the
 table above (different data and split), but `ytviews train --split random` reproduces v1's
 setup if you want a like-for-like run.
