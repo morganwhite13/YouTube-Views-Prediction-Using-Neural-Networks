@@ -26,6 +26,20 @@ META_FILE = "meta.json"
 GBM_FILE = "gbm.joblib"
 
 
+def model_changed_seconds_ago(path: str | Path) -> float:
+    """Seconds since any of a saved model's files last changed (inf if there are none)."""
+    import time
+
+    def mtime(name: str) -> float | None:
+        try:
+            return (Path(path) / name).stat().st_mtime
+        except OSError:  # missing, or removed mid-swap
+            return None
+
+    mtimes = [t for n in (MODEL_FILE, FEATURES_FILE, META_FILE, GBM_FILE) if (t := mtime(n))]
+    return time.time() - max(mtimes) if mtimes else float("inf")
+
+
 def model_stamp(path: str | Path) -> str:
     """The modification times of a saved model's files: it changes when the model is retrained
     in place (``ytviews update``, ``train --out`` the same folder), so a server can reload."""

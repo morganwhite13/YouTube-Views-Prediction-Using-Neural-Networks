@@ -123,7 +123,9 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   retraining: `ytviews update` now detects a model from an older feature set and retrains it
   with its saved settings (with `--retrain never` it stops and says so).
 - The HTTP API reloads the model when its files change, so `ytviews update` takes effect without
-  a restart (mid-swap it keeps serving the last working model). An outdated model gets a clear
+  a restart. It waits until the files have been still for 2 s (so it never loads a half-saved
+  model), loads under a lock (one load however many requests arrive), and if new files don't
+  load it keeps serving the last working model, warns once and doesn't retry until they change. An outdated model gets a clear
   503, the app and the CLI a clear message, instead of a traceback per request.
 - `ytviews pulse` on a channel with no uploads said nothing useful and crashed (KeyError); it now
   prints "No uploads younger than …".

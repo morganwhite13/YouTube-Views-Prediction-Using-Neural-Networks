@@ -147,6 +147,16 @@ def test_thumbnail_tips_endpoint(client, tmp_path):
     assert client.post("/thumbnail-tips", json=VIDEO).status_code == 422
 
 
+def _age(folder, seconds=60):
+    """Back-date a saved model's files, as if the save finished a while ago."""
+    import os
+    import time
+
+    for f in folder.iterdir():
+        t = time.time() - seconds
+        os.utime(f, (t, t))
+
+
 def test_a_model_retrained_in_place_is_served_without_a_restart(trained, tmp_path):
     import shutil
 
@@ -160,6 +170,60 @@ def test_a_model_retrained_in_place_is_served_without_a_restart(trained, tmp_pat
     gbm = joblib.load(model / "gbm.joblib")
     gbm["weight"] = 1.0 if gbm["weight"] != 1.0 else 0.0
     joblib.dump(gbm, model / "gbm.joblib")
+    # just written: the save may still be going, so the old model answers
+    assert client.post("/predict", json=VIDEO).json()["prediction"]["median"] == first
+    _age(model)
     assert client.post("/predict", json=VIDEO).json()["prediction"]["median"] != first
     shutil.rmtree(model)  # mid-swap: the folder is briefly gone
     assert client.post("/predict", json=VIDEO).status_code == 200  # still serves the last one
+
+
+def test_a_broken_retrain_keeps_the_working_model_and_is_loaded_once(
+    trained, tmp_path, monkeypatch
+):
+    import shutil
+
+    from ytviews.predictor import Predictor
+
+    model = tmp_path / "m"
+    shutil.copytree(trained[0], model)
+    client = TestClient(create_app(model))
+    assert client.post("/predict", json=VIDEO).status_code == 200
+    (model / "model.pt").write_bytes(b"truncated")  # a retrain that died mid-write
+    _age(model)
+    loads = []
+    real = Predictor.load
+    monkeypatch.setattr(Predictor, "load", lambda *a, **k: loads.append(1) or real(*a, **k))
+    for _ in range(3):
+        assert client.post("/predict", json=VIDEO).status_code == 200
+    assert len(loads) == 1  # tried once, then remembered until the files change again
+
+
+def test_concurrent_requests_after_a_retrain_load_the_model_once(trained, tmp_path, monkeypatch):
+    import shutil
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    import joblib
+
+    from ytviews.predictor import Predictor
+
+    model = tmp_path / "m"
+    shutil.copytree(trained[0], model)
+    client = TestClient(create_app(model))
+    assert client.post("/predict", json=VIDEO).status_code == 200
+    gbm = joblib.load(model / "gbm.joblib")
+    joblib.dump(gbm, model / "gbm.joblib")  # retrained in place
+    _age(model)
+    loads = []
+    real = Predictor.load
+
+    def slow_load(*a, **k):
+        loads.append(1)
+        time.sleep(0.3)  # long enough for every request to arrive while it runs
+        return real(*a, **k)
+
+    monkeypatch.setattr(Predictor, "load", slow_load)
+    with ThreadPoolExecutor(4) as pool:
+        codes = list(pool.map(lambda _: client.post("/predict", json=VIDEO).status_code, range(4)))
+    assert codes == [200] * 4 and len(loads) == 1

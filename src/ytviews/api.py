@@ -28,8 +28,10 @@ import base64
 import binascii
 import hmac
 import io
+import logging
 import os
 import tempfile
+import threading
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -40,7 +42,14 @@ from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field, field_validator
 
 from . import __version__
-from .predictor import Predictor, VideoInput, model_stamp
+from .features import OutdatedModelError
+from .predictor import Predictor, VideoInput, model_changed_seconds_ago, model_stamp
+
+log = logging.getLogger(__name__)
+
+# A model saved in place writes its files one after another; a reload waits until none has
+# changed for this long, so it never loads new files mixed with old ones.
+RELOAD_SETTLE_S = 2.0
 
 MAX_THUMBNAIL_BYTES = 2_000_000
 # A small, highly compressible PNG can declare an enormous image that is only decoded
@@ -219,35 +228,52 @@ def create_app(
             allow_methods=["GET", "POST"],
             allow_headers=["Content-Type", "X-API-Key"],
         )
-    state: dict[str, Any] = {}  # "p": the loaded Predictor, "stamp": its files' mtimes
+    # "p": the loaded Predictor, "stamp": its files' mtimes, "failed": a stamp that didn't load
+    state: dict[str, Any] = {}
+    lock = threading.Lock()
+
+    def no_model(exc: Exception) -> HTTPException:
+        if isinstance(exc, FileNotFoundError):
+            # the exception names the model path on the server; don't send that
+            return HTTPException(
+                503, "No trained model is available; train one with `ytviews train`."
+            )
+        return HTTPException(
+            503,
+            "The model was trained by an older ytviews version with different features; "
+            "retrain it with `ytviews train` or `ytviews update`.",
+        )
 
     def predictor() -> Predictor:
-        # Reloaded when the files change, so a model retrained in place (`ytviews update`) is
-        # served without a restart.
+        """The model, reloaded when its files change, so one retrained in place (`ytviews
+        update`) is served without a restart. While a working model is loaded it stays in
+        service if the files are mid-save, or the new ones don't load."""
         stamp = model_stamp(model_path)
         cached = state.get("p")
-        if cached is not None and state.get("stamp") == stamp:
+        if cached is not None and stamp in (state.get("stamp"), state.get("failed")):
             return cached
-        try:
-            loaded = Predictor.load(model_path)
-        except Exception as exc:  # noqa: BLE001
-            if cached is not None:  # mid-swap or half-written: keep serving the working one
+        with lock:  # one load at a time; another request may have done it meanwhile
+            cached = state.get("p")
+            if cached is not None and stamp in (state.get("stamp"), state.get("failed")):
                 return cached
-            if isinstance(exc, FileNotFoundError):
-                # the exception names the model path on the server; don't send that
-                raise HTTPException(
-                    503, "No trained model is available; train one with `ytviews train`."
-                ) from exc
-            raise
-        # Not cached: it would fail every request with a bare 500.
-        if loaded.features.outdated:
-            raise HTTPException(
-                503,
-                "The model was trained by an older ytviews version with different features; "
-                "retrain it with `ytviews train` or `ytviews update`.",
-            )
-        state.update(p=loaded, stamp=stamp)
-        return loaded
+            if cached is not None and model_changed_seconds_ago(model_path) < RELOAD_SETTLE_S:
+                return cached  # a save may still be writing its files: don't load a mix
+            try:
+                loaded = Predictor.load(model_path)
+                if loaded.features.outdated:
+                    raise OutdatedModelError("model uses an older feature set")
+            except Exception as exc:  # noqa: BLE001
+                if cached is None:
+                    if isinstance(exc, FileNotFoundError | OutdatedModelError):
+                        raise no_model(exc) from exc
+                    raise
+                if state.get("failed") != stamp:
+                    log.warning("Model files changed but didn't load (%s); still serving the "
+                                "previous model until they change again", exc)  # fmt: skip
+                state["failed"] = stamp
+                return cached
+            state.update(p=loaded, stamp=stamp, failed=None)
+            return loaded
 
     @api.get("/health")
     def health() -> dict:
