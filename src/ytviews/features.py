@@ -39,6 +39,7 @@ _VS_RE = re.compile(r"\bvs\.?\b", re.IGNORECASE)
 NUMERIC_FEATURES = [
     # timing
     "log_age_days", "hour_sin", "hour_cos", "dow_sin", "dow_cos",
+    "dow_mon", "dow_tue", "dow_wed", "dow_thu", "dow_fri", "dow_sat", "dow_sun",
     # season: time of year and the days around widely observed holidays
     "doy_sin", "doy_cos", "near_holiday",
     # channel
@@ -65,7 +66,8 @@ NUMERIC_FEATURES = [
 FEATURE_GROUPS: dict[str, list[str]] = {
     "video age": ["log_age_days"],
     "publish time": [
-        "hour_sin", "hour_cos", "dow_sin", "dow_cos", "doy_sin", "doy_cos", "near_holiday",
+        "hour_sin", "hour_cos", "dow_sin", "dow_cos", "dow_mon", "dow_tue", "dow_wed", "dow_thu",
+        "dow_fri", "dow_sat", "dow_sun", "doy_sin", "doy_cos", "near_holiday",
     ],
     "channel size": [
         "log_subscribers", "subscribers_missing", "log_channel_videos", "channel_videos_missing",
@@ -335,6 +337,9 @@ def numeric_frame(df: pd.DataFrame) -> pd.DataFrame:
     dow = published.dt.day_of_week
     out["hour_sin"], out["hour_cos"] = np.sin(2 * np.pi * hour / 24), np.cos(2 * np.pi * hour / 24)
     out["dow_sin"], out["dow_cos"] = np.sin(2 * np.pi * dow / 7), np.cos(2 * np.pi * dow / 7)
+    # one flag per weekday too: a sine/cosine pair can't make a step such as weekend vs weekday
+    for i, name in enumerate(("mon", "tue", "wed", "thu", "fri", "sat", "sun")):
+        out[f"dow_{name}"] = _bool(dow == i)
     doy = (published.dt.day_of_year - 1 + hour / 24.0) / 365.25
     out["doy_sin"], out["doy_cos"] = np.sin(2 * np.pi * doy), np.cos(2 * np.pi * doy)
     out["near_holiday"] = _bool(_days_to_holiday(published) <= HOLIDAY_WINDOW_DAYS)

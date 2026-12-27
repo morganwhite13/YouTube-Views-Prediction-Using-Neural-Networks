@@ -116,6 +116,11 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - Training ~40% faster (51 → 31 s on the synthetic set): thumbnail statistics are remembered per
   file for the run instead of being decoded again for every split, augmented copy, blend choice
   and refit (20,000 decodes, 43% of the time). Results are unchanged.
+- One flag per weekday alongside the cyclic day-of-week: a sine/cosine pair can't form a step
+  like weekday vs weekend. Over four seeds accuracy is unchanged (MAE 0.497 → 0.496) and the
+  planted weekend effect is recovered twice as well in every seed (0.026 → 0.054 of 0.15 in log
+  views), which the best-time, schedule and calendar tools rely on. Saved models need
+  retraining.
 - Property-based tests (Hypothesis) fuzz predictions, age monotonicity, JSON round-trips,
   publish-time grids in every timezone, the API with random JSON, live forecasts (ordered,
   never below the views seen), explanations (effects add up to the prediction) and calendars
