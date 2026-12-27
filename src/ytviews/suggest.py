@@ -167,8 +167,13 @@ def claude_variants(
     except anthropic.APIStatusError as exc:
         log.warning("Claude API error %s: %s", exc.status_code, exc.message)
         return []
-    except (anthropic.AnthropicError, TypeError) as exc:  # TypeError: no API key configured
-        log.warning("Could not use the Claude API (is ANTHROPIC_API_KEY set?): %s", exc)
+    except anthropic.AnthropicError as exc:
+        log.warning("Could not use the Claude API: %s", exc)
+        return []
+    except TypeError as exc:  # how the SDK reports missing credentials; anything else is a bug
+        if "authentication" not in str(exc):
+            raise
+        log.warning("No Claude API key found (set ANTHROPIC_API_KEY): %s", exc)
         return []
     if response.stop_reason == "refusal":
         log.warning("Claude declined to suggest titles for this video")

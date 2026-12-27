@@ -1694,7 +1694,11 @@ def update(
         old = existing.meta
     except FileNotFoundError:
         reason = reason or f"no model at {model}"
-    except Exception as exc:  # noqa: BLE001 - e.g. saved by a ytviews whose classes changed
+    except Exception as exc:
+        from .predictor import is_incompatible_save
+
+        if not is_incompatible_save(exc):  # e.g. an optional package missing here: don't retrain
+            raise
         unloadable = True
         typer.echo(f"the model at {model} could not be loaded ({type(exc).__name__}: {exc})")
         try:

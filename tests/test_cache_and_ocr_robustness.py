@@ -43,7 +43,9 @@ def test_a_cached_vector_of_another_length_is_re_encoded(tmp_path, monkeypatch):
     assert out.shape == (1, 5) and (out == 2.0).all()
 
 
-def test_a_channel_snapshot_with_blank_totals_keeps_the_channels_table_values(tmp_path):
+def test_a_channel_snapshot_with_blank_totals_stays_blank(tmp_path):
+    """Borrowing the channels table's later total would leak the video's own later views into
+    the channel average (its views are subtracted as of the snapshot's time)."""
     from ytviews.store import VideoStore
 
     with VideoStore(tmp_path / "v.db") as store:
@@ -58,5 +60,5 @@ def test_a_channel_snapshot_with_blank_totals_keeps_the_channels_table_values(tm
                               "published_at": "2024-01-01T00:00:00Z", "views": 100,
                               "fetched_at": "2024-02-02T00:00:00Z"}])  # fmt: skip
         row = store.load_dataset().iloc[0]
-    assert row["channel_views"] == 50_000 and row["channel_video_count"] == 40
+    assert np.isnan(row["channel_views"]) and np.isnan(row["channel_video_count"])
     assert row["subscribers_at_fetch"] == 900  # the snapshot's own value is still used

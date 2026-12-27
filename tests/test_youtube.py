@@ -136,7 +136,9 @@ def _http_error(status, reason):
         (_http_error(503, "backendError"), True),
         (_http_error(403, "userRateLimitExceeded"), True),
         (_http_error(403, "forbidden"), False),
+        (type("TransportError", (Exception,), {"__module__": "google.auth.exceptions"})(), True),
         (TypeError("bad argument"), False),  # a bug: raised at once, no back-off
+        (KeyError("items"), False),
     ],
 )
 def test_only_errors_that_can_pass_are_retried(monkeypatch, exc, retried):
@@ -151,3 +153,16 @@ def test_only_errors_that_can_pass_are_retried(monkeypatch, exc, retried):
         with pytest.raises(type(exc)):
             client._execute(request, 1)
         assert request.calls == 1
+
+
+def test_search_stops_when_a_page_finds_no_new_channel():
+    class Same(_Search):
+        def list(self, **kw):
+            req = super().list(**kw)
+            resp = req.execute()
+            resp["items"] = [{"snippet": {"channelId": "UC-only"}}] * 50  # one channel's videos
+            return type("Req", (), {"execute": lambda self: resp})()
+
+    search = Same()
+    assert _search_client(search).search_channel_ids("x", max_results=25) == ["UC-only"]
+    assert len(search.calls) == 2  # the second page added nothing: stop paying for more

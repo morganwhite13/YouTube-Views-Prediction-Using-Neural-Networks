@@ -330,10 +330,12 @@ class VideoStore:
             right_on="channel_fetched_at", by="channel_id", direction="nearest",
         ).set_index("_row").sort_index()  # fmt: skip
         found = matched["channel_fetched_at"].notna().to_numpy()
-        for c in cols:  # channels with no snapshot (or a blank column in it, as in v1
-            # imports, which only have subscribers) keep the channels-table values
-            ok = found & matched[c].notna().to_numpy()
-            df.loc[ok, c] = matched.loc[ok, c].to_numpy()
+        # Channels with no snapshot keep the channels-table values. A snapshot's blank column
+        # (v1 imports record only subscribers) stays blank rather than borrowing the table's
+        # latest total: add_channel_history subtracts the video's views as of the snapshot's
+        # time, so a later total would count the video's own later views as "other videos".
+        for c in cols:
+            df.loc[found, c] = matched.loc[found, c].to_numpy()
         df.loc[found, "channel_fetched_at"] = matched.loc[found, "channel_fetched_at"].to_numpy()
         df["subscribers_at_fetch"] = df["subscribers"]
         df["subscribers"] = subscribers_at_publish(df, snaps)

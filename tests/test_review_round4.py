@@ -16,15 +16,23 @@ def test_a_corrupt_drafts_file_is_kept_aside_not_overwritten(tmp_path):
     assert load_drafts(path) == {}  # the app still opens
     save_draft("New", {"title": "n"}, path)
     assert list(load_drafts(path)) == ["New"]
-    assert (tmp_path / "drafts.json.corrupt").read_text().startswith('{"half')  # recoverable
+    (backup,) = tmp_path.glob("drafts.json.corrupt-*")
+    assert backup.read_text().startswith('{"half')  # recoverable
 
 
-def test_an_unreadable_drafts_file_stops_the_save_instead_of_wiping_it(tmp_path):
+def test_reading_a_corrupt_drafts_file_leaves_it_alone(tmp_path):
     path = tmp_path / "drafts.json"
-    path.write_bytes(b'{"Caf\xe9": {"title": "x"}}')  # latin-1, not UTF-8: can't be decoded
-    with pytest.raises(UnicodeDecodeError):
-        save_draft("Other", {"title": "o"}, path)
-    assert path.read_bytes() == b'{"Caf\xe9": {"title": "x"}}'
+    path.write_text("{oops")
+    assert load_drafts(path) == {}
+    assert path.read_text() == "{oops" and not list(tmp_path.glob("*.corrupt-*"))
+
+
+def test_drafts_written_in_a_windows_encoding_still_load(tmp_path):
+    path = tmp_path / "drafts.json"
+    path.write_bytes('{"Café vlog": {"title": "x"}}'.encode("cp1252"))  # older ytviews on Windows
+    assert list(load_drafts(path)) == ["Café vlog"]
+    save_draft("Other", {"title": "o"}, path)
+    assert set(json.loads(path.read_text(encoding="utf-8"))) == {"Café vlog", "Other"}
 
 
 def test_drafts_are_utf8_whatever_the_locale(tmp_path):
@@ -53,6 +61,21 @@ def test_claude_without_an_api_key_falls_back_quietly(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
     assert claude_variants("My video") == []  # the SDK raises TypeError on the request
+
+
+def test_other_type_errors_from_the_sdk_are_not_hidden():
+    anthropic = pytest.importorskip("anthropic")
+
+    class Client:
+        class beta:  # noqa: N801
+            class messages:  # noqa: N801
+                @staticmethod
+                def create(**kw):
+                    raise TypeError("create() got an unexpected keyword argument 'fallbacks'")
+
+    with pytest.raises(TypeError, match="fallbacks"):
+        claude_variants("My video", client=Client())
+    assert anthropic  # imported for the skip only
 
 
 def test_a_csv_row_without_a_title_is_named():

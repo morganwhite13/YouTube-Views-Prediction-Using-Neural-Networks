@@ -8,6 +8,7 @@ file stays readable and survives app and model changes.
 from __future__ import annotations
 
 import json
+import locale
 import logging
 import os
 import tempfile
@@ -37,20 +38,34 @@ def load_drafts(path: Path | None = None) -> dict[str, dict[str, Any]]:
         return {}
 
 
-def _read(path: Path) -> dict[str, dict[str, Any]]:
-    """Like :func:`load_drafts`, but only a missing file is no drafts: before a save rewrites the
-    file, an unreadable one (locked, a bad encoding) raises rather than being replaced, and a
-    corrupt one is kept beside it."""
+def _decode(raw: bytes) -> str:
+    """UTF-8, or the locale's encoding for a file written by an older ytviews on Windows."""
     try:
-        text = path.read_text(encoding="utf-8")
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        try:
+            return raw.decode(locale.getpreferredencoding(False))
+        except (UnicodeDecodeError, LookupError):
+            return raw.decode("latin-1")  # never fails; the next save writes UTF-8
+
+
+def _read(path: Path, quarantine: bool = False) -> dict[str, dict[str, Any]]:
+    """Name -> fields. Only a missing file is no drafts: an unreadable one (locked, no access)
+    raises, so a save never replaces it. With ``quarantine`` (saves, under the lock), a corrupt
+    file is kept beside it under a new name and the save starts afresh; otherwise it raises."""
+    try:
+        raw = path.read_bytes()
     except FileNotFoundError:
         return {}
     try:
-        data = json.loads(text)
+        data = json.loads(_decode(raw))
         if not isinstance(data, dict):
             raise ValueError("not a JSON object")
     except ValueError:
-        backup = path.with_name(path.name + ".corrupt")
+        if not quarantine:
+            raise
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+        backup = path.with_name(f"{path.name}.corrupt-{stamp}")
         os.replace(path, backup)
         log.warning("%s could not be read; kept it as %s and started afresh", path, backup)
         return {}
@@ -69,7 +84,7 @@ def save_draft(
     name = " ".join(str(name).split()) or " ".join(str(fields.get("title") or "Untitled").split())
     name = name[: MAX_NAME - len(suffix)] + suffix
     with _LOCK:
-        drafts = _read(path)
+        drafts = _read(path, quarantine=True)
         drafts[name] = {**fields, "saved_at": datetime.now(timezone.utc).isoformat()}
         _write(path, dict(list(_newest_first(drafts).items())[:MAX_DRAFTS]))
     return name

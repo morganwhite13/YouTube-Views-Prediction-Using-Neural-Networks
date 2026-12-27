@@ -31,6 +31,22 @@ _STAMPED_FILES = (MODEL_FILE, FEATURES_FILE, META_FILE, GBM_FILE,
                   "network.onnx", "network.onnx.data", "network.json")  # fmt: skip
 
 
+def is_incompatible_save(exc: BaseException) -> bool:
+    """Whether a load error means the files were saved by an incompatible ytviews (classes or
+    layers that changed), as opposed to a missing optional package, memory, or a bad setting."""
+    import pickle
+
+    if isinstance(exc, ModuleNotFoundError):
+        return (exc.name or "").split(".")[0] == "ytviews"  # a renamed ytviews module
+    if isinstance(exc, ImportError | MemoryError | OSError):
+        return False
+    if isinstance(exc, RuntimeError):
+        return "state_dict" in str(exc)  # the network's layers changed shape
+    return isinstance(
+        exc, pickle.UnpicklingError | AttributeError | IndexError | KeyError | EOFError
+    )
+
+
 def model_is_outdated(path: str | Path) -> bool:
     """True if the model at ``path`` was saved by an older ytviews with a different feature set,
     or one whose saved classes no longer load at all (either way it can't predict until
@@ -39,10 +55,8 @@ def model_is_outdated(path: str | Path) -> bool:
 
     try:
         features = joblib.load(Path(path) / FEATURES_FILE)
-    except OSError:  # missing or unreadable: not this check's to report
-        return False
-    except Exception:  # noqa: BLE001 - unpickling failed: saved by an incompatible ytviews
-        return True
+    except Exception as exc:  # noqa: BLE001 - missing, or a package not installed: not outdated
+        return is_incompatible_save(exc)
     return bool(getattr(features, "outdated", False))
 
 

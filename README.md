@@ -107,7 +107,8 @@ make `ytviews track` calibrated, because they record each video at several ages.
 run it by hand from the Actions tab, optionally with trending videos and thumbnails.
 
 The default daily API quota is 10,000 units. With batching, `collect --seed-channels` costs
-roughly 50 units, and a `search` query costs 100. `--quota-budget` stops collection before you
+roughly 50 units, and a `search` query costs 100 per page of 50 videos (up to 3 pages, until
+it has found `channels_per_query` channels). `--quota-budget` stops collection before you
 hit the limit, and channels collected in the last day are skipped (`--skip-fresh-days`).
 
 ### Making predictions

@@ -464,3 +464,19 @@ def test_update_retrains_a_model_that_no_longer_loads(trained, synthetic_db, tmp
     Predictor.load(model)  # works again
     assert not (tmp_path / ".model-candidate").exists()
     assert not (tmp_path / ".model-retired").exists()
+
+
+def test_only_incompatible_saves_count_as_outdated():
+    import pickle
+
+    from ytviews.predictor import is_incompatible_save
+
+    assert is_incompatible_save(pickle.UnpicklingError("bad"))
+    assert is_incompatible_save(AttributeError("Can't get attribute 'OldEncoder'"))
+    assert is_incompatible_save(ModuleNotFoundError("gone", name="ytviews.old_module"))
+    assert is_incompatible_save(RuntimeError("Error(s) in loading state_dict for ViewsNet"))
+    # a package missing on this machine, memory, a bad setting: retraining wouldn't help
+    assert not is_incompatible_save(ModuleNotFoundError("no lightgbm", name="lightgbm"))
+    assert not is_incompatible_save(ImportError("onnxruntime"))
+    assert not is_incompatible_save(MemoryError())
+    assert not is_incompatible_save(ValueError("YTVIEWS_BACKEND must be torch or onnx"))

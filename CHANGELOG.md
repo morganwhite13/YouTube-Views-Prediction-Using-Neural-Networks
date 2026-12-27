@@ -175,8 +175,9 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   made-up key.
 - YouTube client: channel search reads up to 3 pages until it has the channels asked for (one
   page of 50 videos often held a dozen channels, so `--query` collected far fewer than
-  `channels_per_query`). Retries cover network errors, server errors and YouTube's per-user
-  rate-limit 403s, but not bugs, which used to wait ~15 s of back-off before surfacing. The
+  `channels_per_query`), stopping early when a page finds no new channel. Retries cover
+  transport errors (any library), server errors and YouTube's per-user rate-limit 403s, but not
+  bugs, which used to wait ~15 s of back-off before surfacing. The
   CLIP image encoder works when sentence-transformers doesn't report its dimension.
 - OCR honours `YTVIEWS_CACHE=0`, and a thumbnail the OCR engine chokes on counts as unreadable
   instead of stopping the run. A cached embedding of the wrong length (a model swapped under the
@@ -189,12 +190,11 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   since publishing is subtracted, and it is unknown if the newest upload came later. Recent
   uploads' ages are floored at one hour as in training.
 - Shorts detection treats a redirect anywhere but `/watch` (YouTube's cookie-consent page in
-  some regions) as unknown, instead of marking every video "not a Short". A channel snapshot
-  with blank totals (v1 imports keep only subscribers) no longer blanks the channel's views and
-  video count.
-- Saved drafts: a corrupt drafts file is kept aside as `drafts.json.corrupt` and an unreadable
-  one stops the save, instead of either being overwritten with just the new draft; the file is
-  UTF-8 on every platform (emoji titles failed on Windows); a plan saved for a long title no
+  some regions) as unknown, instead of marking every video "not a Short".
+- Saved drafts: a corrupt drafts file is kept aside (`drafts.json.corrupt-<time>`) when saving,
+  and an unreadable one stops the save, instead of either being overwritten with just the new
+  draft; the file is UTF-8 on every platform (emoji titles failed on Windows), and files an
+  older version wrote in the Windows encoding still load; a plan saved for a long title no
   longer replaces the draft of the same title.
 - `suggest --llm` without an API key falls back to the rule-based ideas with a warning instead of
   crashing; the "emphasised word" idea capitalises a whole word ("iPhone PHONES", not "iPHONE");
@@ -204,7 +204,9 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   snapshot), with the forecast horizon in the header; with `--end`, the subscriber count and
   change ignore channel snapshots from after the period.
 - `ytviews update` also retrains a model that no longer loads at all (saved by a ytviews whose
-  classes changed), reusing the settings in its `meta.json`, and `doctor`/`models` flag it.
+  classes or layers changed), reusing the settings in its `meta.json`, and `doctor`/`models`
+  flag it. A model that fails to load for another reason (an optional package missing on this
+  machine) is reported, never retrained over.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
