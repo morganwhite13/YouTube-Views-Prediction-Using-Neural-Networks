@@ -178,6 +178,9 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   `channels_per_query`). Retries cover network errors, server errors and YouTube's per-user
   rate-limit 403s, but not bugs, which used to wait ~15 s of back-off before surfacing. The
   CLIP image encoder works when sentence-transformers doesn't report its dimension.
+- OCR honours `YTVIEWS_CACHE=0`, and a thumbnail the OCR engine chokes on counts as unreadable
+  instead of stopping the run. A cached embedding of the wrong length (a model swapped under the
+  same name) is re-encoded instead of crashing.
 
 **Packaging**
 - ONNX backend: `ytviews export-onnx` exports the network ensemble; `Predictor.load(...,

@@ -117,7 +117,9 @@ def cached_encode(
     if enabled():
         try:
             cache = EmbeddingCache(namespace)
-            known = cache.get_many(keys)
+            # a vector of another length (a model swapped under the same name, a feature
+            # count that changed, a truncated blob) is re-encoded rather than crashing below
+            known = {k: v for k, v in cache.get_many(keys).items() if np.size(v) == dim}
         except (sqlite3.Error, OSError) as exc:
             log.warning("embedding cache unavailable (%s); encoding without it", exc)
             cache = None

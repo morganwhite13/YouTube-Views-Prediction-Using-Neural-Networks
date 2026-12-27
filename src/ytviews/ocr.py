@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from collections.abc import Sequence
 from pathlib import Path
@@ -25,7 +26,9 @@ from typing import Any
 
 import numpy as np
 
-from .cache import cache_dir
+from .cache import cache_dir, enabled
+
+log = logging.getLogger(__name__)
 
 OCR_DIM = 4  # log1p(words), text area, has text, title overlap
 MAX_WIDTH = 640  # thumbnails are read at this width: plenty for thumbnail-sized lettering
@@ -65,11 +68,12 @@ def read_thumbnail(path: str | Path) -> dict[str, Any] | None:
         data = Path(path).read_bytes()
     except (OSError, TypeError):
         return None
-    cache = cache_dir() / "ocr" / f"{hashlib.sha1(data).hexdigest()}.json"
-    try:
-        return json.loads(cache.read_text())
-    except (OSError, ValueError):
-        pass
+    cache = cache_dir() / "ocr" / f"{hashlib.sha1(data).hexdigest()}.json" if enabled() else None
+    if cache is not None:
+        try:
+            return json.loads(cache.read_text())
+        except (OSError, ValueError):
+            pass
     from PIL import Image
 
     try:
@@ -79,20 +83,26 @@ def read_thumbnail(path: str | Path) -> dict[str, Any] | None:
         return None
     if img.width > MAX_WIDTH:
         img = img.resize((MAX_WIDTH, round(img.height * MAX_WIDTH / img.width)))
-    boxes, _ = _engine()(np.asarray(img))
-    texts, area = [], 0.0
-    for box, text, score in boxes or []:
-        if float(score) < MIN_CONFIDENCE:
-            continue
-        pts = np.asarray(box, dtype=float)
-        area += (pts[:, 0].max() - pts[:, 0].min()) * (pts[:, 1].max() - pts[:, 1].min())
-        texts.append(str(text))
-    result = {"text": " ".join(texts), "area": min(area / (img.width * img.height), 1.0)}
+    engine = _engine()  # outside the try: a missing install must still say how to fix it
     try:
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text(json.dumps(result))
-    except OSError:
-        pass
+        boxes, _ = engine(np.asarray(img))
+        texts, area = [], 0.0
+        for box, text, score in boxes or []:
+            if float(score) < MIN_CONFIDENCE:
+                continue
+            pts = np.asarray(box, dtype=float)
+            area += (pts[:, 0].max() - pts[:, 0].min()) * (pts[:, 1].max() - pts[:, 1].min())
+            texts.append(str(text))
+    except Exception as exc:  # noqa: BLE001 - one odd image mustn't stop a whole training run
+        log.warning("OCR failed on %s (%s); treating it as unreadable", path, exc)
+        return None
+    result = {"text": " ".join(texts), "area": min(area / (img.width * img.height), 1.0)}
+    if cache is not None:
+        try:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps(result))
+        except OSError:
+            pass
     return result
 
 
