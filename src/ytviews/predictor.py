@@ -31,6 +31,22 @@ _STAMPED_FILES = (MODEL_FILE, FEATURES_FILE, META_FILE, GBM_FILE,
                   "network.onnx", "network.onnx.data", "network.json")  # fmt: skip
 
 
+def model_files_age(path: str | Path) -> float | None:
+    """Seconds since any of a saved model's files was last written, copied or touched (None if
+    there are none). Negative when a file's time is in the future (clock skew)."""
+    import time
+
+    newest = None
+    for name in _STAMPED_FILES:
+        try:
+            st = (Path(path) / name).stat()
+        except OSError:
+            continue
+        t = max(st.st_mtime, st.st_ctime)
+        newest = t if newest is None else max(newest, t)
+    return None if newest is None else time.time() - newest
+
+
 def model_stamp(path: str | Path) -> str:
     """A fingerprint of a saved model's files (modification and change times, sizes): it changes
     whenever the model is retrained, exported or copied in place, so a server can reload. The

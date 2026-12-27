@@ -25,12 +25,12 @@ def fmt(n: float) -> str:
 
 
 def _model_key(path: str) -> str:
-    """The model path plus its files' modification times, so a model retrained in place
+    """The model path plus its files' fingerprint, so a model retrained in place
     (`ytviews update`, `train --out` the same folder) is reloaded instead of served stale."""
     return f"{path}::{model_stamp(path)}"
 
 
-@st.cache_resource
+@st.cache_resource(max_entries=1)  # a reloaded model replaces the old one in memory
 def load_model(key: str) -> Predictor:
     return Predictor.load(key.split("::")[0])
 

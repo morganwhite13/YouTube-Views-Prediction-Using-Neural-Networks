@@ -123,8 +123,10 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   retraining: `ytviews update` now detects a model from an older feature set and retrains it
   with its saved settings (with `--retrain never` it stops and says so).
 - The HTTP API reloads the model when its files change, so `ytviews update` takes effect without
-  a restart. New files are loaded once they have stayed the same for 2 s (so never half-saved,
-  even when copied with `rsync -a`); the ONNX export counts too. Requests never wait while a
+  a restart. New files are loaded at once if they were finished more than 2 s ago, otherwise
+  once they have stayed the same for 2 s (so never half-saved, even when copied with
+  `rsync -a`); the ONNX export counts too. The Streamlit app keeps only the current model in
+  memory. Requests never wait while a
   working model is loaded: it answers during the save and during the one reload, and if the new
   files don't load it keeps serving, warns once and doesn't retry until they change. An outdated model gets a clear
   503, the app and the CLI a clear message, instead of a traceback per request.

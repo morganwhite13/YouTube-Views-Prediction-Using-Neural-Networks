@@ -44,7 +44,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from . import __version__
 from .features import OutdatedModelError
-from .predictor import Predictor, VideoInput, model_stamp
+from .predictor import Predictor, VideoInput, model_files_age, model_stamp
 
 log = logging.getLogger(__name__)
 
@@ -260,9 +260,14 @@ def create_app(
             if unchanged(stamp):
                 return cached
             now = time.monotonic()
-            if state.get("pending") != stamp:  # new files: wait until they stay the same
-                state.update(pending=stamp, pending_since=now)
-                return cached
+            if state.get("pending") != stamp:  # new files: wait until they stay the same...
+                age = model_files_age(model_path)
+                # ...unless they were finished a while ago (a retrain overnight, before this
+                # request); a time in the future (clock skew) doesn't count as finished
+                settled = age is not None and age >= RELOAD_SETTLE_S
+                state.update(pending=stamp, pending_since=now - RELOAD_SETTLE_S * settled)
+                if not settled:
+                    return cached
             if now - state["pending_since"] < RELOAD_SETTLE_S:
                 return cached
             if not lock.acquire(blocking=False):

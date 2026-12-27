@@ -155,7 +155,9 @@ def instant_settle(monkeypatch):
     monkeypatch.setattr(ytviews.api, "RELOAD_SETTLE_S", 0.0)
 
 
-def test_a_model_retrained_in_place_is_served_without_a_restart(trained, tmp_path, instant_settle):
+def test_a_model_retrained_in_place_is_served_without_a_restart(
+    trained, tmp_path, monkeypatch, instant_settle
+):
     import shutil
 
     import joblib
@@ -168,8 +170,12 @@ def test_a_model_retrained_in_place_is_served_without_a_restart(trained, tmp_pat
     gbm = joblib.load(model / "gbm.joblib")
     gbm["weight"] = 1.0 if gbm["weight"] != 1.0 else 0.0
     joblib.dump(gbm, model / "gbm.joblib")
-    # first sight of the new files: they may still be changing, so the old model answers
+    # just written: the save may still be going, so the old model answers
+    import ytviews.api
+
+    monkeypatch.setattr(ytviews.api, "RELOAD_SETTLE_S", 2.0)
     assert client.post("/predict", json=VIDEO).json()["prediction"]["median"] == first
+    monkeypatch.setattr(ytviews.api, "RELOAD_SETTLE_S", 0.0)  # ...and now it has settled
     assert client.post("/predict", json=VIDEO).json()["prediction"]["median"] != first
     shutil.rmtree(model)  # mid-swap: the folder is briefly gone
     assert client.post("/predict", json=VIDEO).status_code == 200  # still serves the last one
@@ -212,7 +218,6 @@ def test_requests_during_a_reload_are_answered_by_the_working_model(
     assert client.post("/predict", json=VIDEO).status_code == 200
     gbm = joblib.load(model / "gbm.joblib")
     joblib.dump(gbm, model / "gbm.joblib")  # retrained in place
-    assert client.post("/predict", json=VIDEO).status_code == 200  # new files seen
     loads = []
     real = Predictor.load
 
@@ -249,3 +254,26 @@ def test_the_model_fingerprint_sees_copies_that_keep_old_times_and_onnx_exports(
     assert after_copy != before
     (tmp_path / "network.onnx").write_bytes(b"graph")  # `ytviews export-onnx`
     assert model_stamp(tmp_path) != after_copy
+
+
+def test_a_retrain_finished_before_the_next_request_is_served_by_it(trained, tmp_path, monkeypatch):
+    import shutil
+
+    import joblib
+
+    import ytviews.api
+
+    model = tmp_path / "m"
+    shutil.copytree(trained[0], model)
+    client = TestClient(create_app(model))
+    first = client.post("/predict", json=VIDEO).json()["prediction"]["median"]
+    gbm = joblib.load(model / "gbm.joblib")
+    gbm["weight"] = 1.0 if gbm["weight"] != 1.0 else 0.0
+    joblib.dump(gbm, model / "gbm.joblib")
+    monkeypatch.setattr(ytviews.api, "model_files_age", lambda path: 3600.0)  # saved overnight
+    second = client.post("/predict", json=VIDEO).json()["prediction"]["median"]
+    assert second != first
+    # a file time in the future (clock skew) doesn't count as finished: wait as usual
+    joblib.dump(gbm | {"weight": 0.5}, model / "gbm.joblib")
+    monkeypatch.setattr(ytviews.api, "model_files_age", lambda path: -300.0)
+    assert client.post("/predict", json=VIDEO).json()["prediction"]["median"] == second
