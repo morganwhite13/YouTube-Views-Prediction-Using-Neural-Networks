@@ -157,9 +157,18 @@ def test_live_uploads_in_channel_report(predictor, synthetic_db):
     assert live_uploads(predictor, old, channel).empty
 
 
+def _retrain_quickly(model):
+    """Shrink the saved training settings `update` reuses, so the retrain takes seconds."""
+    meta = json.loads((model / "meta.json").read_text())
+    meta["train_config"].update(ensemble=1, epochs=8, patience=3)
+    (model / "meta.json").write_text(json.dumps(meta))
+    return meta["train_config"]
+
+
 def test_update_retrains_and_writes_reports(trained, synthetic_db, tmp_path):
     model = tmp_path / "model"
     shutil.copytree(trained[0], model)
+    quick = _retrain_quickly(model)
     with VideoStore(synthetic_db) as store:
         channel = store.load_dataset(all_snapshots=False)["channel_id"].iloc[0]
     reports = tmp_path / "reports"
@@ -180,9 +189,7 @@ def test_update_retrains_and_writes_reports(trained, synthetic_db, tmp_path):
     assert meta["created_at"] != before
     assert not (tmp_path / ".model-candidate").exists()
     assert not (tmp_path / ".model-retired").exists()
-    assert (
-        meta["train_config"] == json.loads((trained[0] / "meta.json").read_text())["train_config"]
-    )  # the previous model's settings are reused
+    assert meta["train_config"] == quick  # the previous model's settings are reused
 
     r = runner.invoke(app, [*args, "--retrain", "sometimes"])
     assert r.exit_code != 0
@@ -424,6 +431,7 @@ def test_update_retrains_a_model_from_an_older_feature_set(trained, synthetic_db
 
     model = tmp_path / "model"
     shutil.copytree(trained[0], model)
+    _retrain_quickly(model)
     fb = joblib.load(model / "features.joblib")
     fb.feature_names_ = [c for c in fb.feature_names_ if not c.startswith("dow_")]  # as before
     joblib.dump(fb, model / "features.joblib")
