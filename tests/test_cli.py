@@ -247,3 +247,21 @@ def test_doctor_and_models_flag_a_model_that_needs_retraining(trained, tmp_path)
     assert r.exit_code == 1 and "[FAIL] model" in r.output and "ytviews update" in r.output
     r = runner.invoke(app, ["doctor", "--model", str(root / "new"), "--db", str(tmp_path / "x.db")])
     assert "older ytviews" not in r.output
+
+
+def test_report_html_escapes_model_metadata(trained, tmp_path):
+    import shutil
+
+    model = tmp_path / "m"
+    shutil.copytree(trained[0], model)
+    meta = json.loads((model / "meta.json").read_text())
+    evil = "<img src=x onerror=alert(1)>"
+    meta.update(split=evil, elapsed_s=evil)
+    meta["dataset"]["published_range"] = [evil, evil]
+    meta["train_config"]["ensemble"] = evil
+    (model / "meta.json").write_text(json.dumps(meta))
+    out = tmp_path / "report.html"
+    r = runner.invoke(app, ["report", "--model", str(model), "--html", str(out)])
+    assert r.exit_code == 0, r.output
+    page = out.read_text()
+    assert "<img src=x" not in page and "&lt;img src=x" in page

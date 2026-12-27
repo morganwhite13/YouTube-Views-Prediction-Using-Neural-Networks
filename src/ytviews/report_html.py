@@ -229,13 +229,17 @@ def render_html(
 ) -> str:
     """Build the page. ``standalone=False`` omits the doctype (for hosts that add their own)."""
     ds = meta["dataset"]
-    target = meta.get("target", "views")
+    # meta.json values are escaped: a model folder from someone else can't inject markup into a
+    # report meant to be shared
+    target = html.escape(str(meta.get("target", "views")))
+    ensemble = html.escape(str(meta["train_config"].get("ensemble", "?")))
+    elapsed = html.escape(str(meta.get("elapsed_s", "?")))
     ours = meta["metrics"].get(NEURAL, {})
     best_baseline = min(
         (m["mae_log"] for k, m in meta["metrics"].items() if k != NEURAL), default=None
     )
     created = datetime.fromisoformat(meta["created_at"]).strftime("%d %B %Y")
-    start, end = (str(d)[:10] for d in ds.get("published_range", ["?", "?"]))
+    start, end = (html.escape(str(d)[:10]) for d in ds.get("published_range", ["?", "?"]))
 
     note = ""
     if ds.get("synthetic"):
@@ -279,7 +283,7 @@ def render_html(
         "time": "trained on older uploads and tested on the newest",
         "channel": "tested on channels never seen in training",
         "random": "tested on randomly held-out videos",
-    }.get(meta["split"], meta["split"])
+    }.get(meta["split"], html.escape(str(meta["split"])))
     weight = meta.get("blend_weight", 1.0)
     blend_item = (
         f"<li>The shipped model blends the network ({weight:.0%}) with a LightGBM model "
@@ -333,7 +337,7 @@ def render_html(
       <code>{html.escape(str(meta.get("image_encoder", "none")))}</code>.</li>
       <li>Wide-and-deep network with one tower per input; the channel's context gates the
       text, and a quantile head outputs p10, p50 and p90.</li>
-      <li>Ensemble of {meta["train_config"].get("ensemble", "?")} networks, early stopping,
+      <li>Ensemble of {ensemble} networks, early stopping,
       and conformal calibration so the p10–p90 range covers about 80% of outcomes.</li>
       {blend_item}
       <li>No leakage: likes and comments are never inputs, the channel's history only uses
@@ -341,7 +345,7 @@ def render_html(
     </ul>
   </section>
   <footer>Generated {created} by <code>ytviews report --html</code> ·
-  trained on {html.escape(meta.get("trained_on", "?"))} in {meta.get("elapsed_s", "?")} s</footer>
+  trained on {html.escape(meta.get("trained_on", "?"))} in {elapsed} s</footer>
 </main>
 """
 
