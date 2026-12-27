@@ -475,6 +475,9 @@ def test_only_incompatible_saves_count_as_outdated():
     assert is_incompatible_save(AttributeError("Can't get attribute 'OldEncoder'"))
     assert is_incompatible_save(ModuleNotFoundError("gone", name="ytviews.old_module"))
     assert is_incompatible_save(RuntimeError("Error(s) in loading state_dict for ViewsNet"))
+    assert is_incompatible_save(TypeError("__init__() missing 1 required positional argument"))
+    # a private module an upgraded (installed) package dropped
+    assert is_incompatible_save(ModuleNotFoundError("x", name="sklearn.ensemble._gb_losses"))
     # a package missing on this machine, memory, a bad setting: retraining wouldn't help
     assert not is_incompatible_save(ModuleNotFoundError("no lightgbm", name="lightgbm"))
     assert not is_incompatible_save(ImportError("onnxruntime"))

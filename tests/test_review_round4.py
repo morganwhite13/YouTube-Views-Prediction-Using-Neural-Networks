@@ -27,7 +27,10 @@ def test_reading_a_corrupt_drafts_file_leaves_it_alone(tmp_path):
     assert path.read_text() == "{oops" and not list(tmp_path.glob("*.corrupt-*"))
 
 
-def test_drafts_written_in_a_windows_encoding_still_load(tmp_path):
+def test_drafts_written_in_a_windows_encoding_still_load(tmp_path, monkeypatch):
+    import locale
+
+    monkeypatch.setattr(locale, "getpreferredencoding", lambda do_setlocale=True: "cp1252")
     path = tmp_path / "drafts.json"
     path.write_bytes('{"Café vlog": {"title": "x"}}'.encode("cp1252"))  # older ytviews on Windows
     assert list(load_drafts(path)) == ["Café vlog"]
@@ -39,6 +42,18 @@ def test_drafts_are_utf8_whatever_the_locale(tmp_path):
     path = tmp_path / "drafts.json"
     save_draft("I Tried 🔥 Ramen", {"title": "I Tried 🔥 Ramen"}, path)
     assert "I Tried 🔥 Ramen" in json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_an_undecodable_drafts_file_stops_the_save_instead_of_being_garbled(tmp_path, monkeypatch):
+    import locale
+
+    monkeypatch.setattr(locale, "getpreferredencoding", lambda do_setlocale=True: "UTF-8")
+    path = tmp_path / "drafts.json"
+    raw = '{"I Tried 🔥 Ramen": {"title": "x"}}'.encode() + b"\xff"
+    path.write_bytes(raw)
+    with pytest.raises(UnicodeDecodeError):
+        save_draft("Other", {"title": "o"}, path)
+    assert path.read_bytes() == raw
 
 
 def test_a_plan_suffix_survives_a_long_title(tmp_path):

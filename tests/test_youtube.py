@@ -139,6 +139,7 @@ def _http_error(status, reason):
         (type("TransportError", (Exception,), {"__module__": "google.auth.exceptions"})(), True),
         (TypeError("bad argument"), False),  # a bug: raised at once, no back-off
         (KeyError("items"), False),
+        (type("RefreshError", (Exception,), {"__module__": "google.auth.exceptions"})(), False),
     ],
 )
 def test_only_errors_that_can_pass_are_retried(monkeypatch, exc, retried):

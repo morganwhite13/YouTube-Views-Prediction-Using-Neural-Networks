@@ -39,14 +39,18 @@ def load_drafts(path: Path | None = None) -> dict[str, dict[str, Any]]:
 
 
 def _decode(raw: bytes) -> str:
-    """UTF-8, or the locale's encoding for a file written by an older ytviews on Windows."""
+    """UTF-8, or the locale's encoding for a file written by an older ytviews on Windows.
+
+    Anything else raises (a save then stops) rather than being decoded into garbled text that
+    the next save would make permanent.
+    """
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
-        try:
-            return raw.decode(locale.getpreferredencoding(False))
-        except (UnicodeDecodeError, LookupError):
-            return raw.decode("latin-1")  # never fails; the next save writes UTF-8
+        encoding = locale.getpreferredencoding(False)
+        if encoding.lower().replace("-", "") == "utf8":
+            raise
+        return raw.decode(encoding)
 
 
 def _read(path: Path, quarantine: bool = False) -> dict[str, dict[str, Any]]:
@@ -57,8 +61,9 @@ def _read(path: Path, quarantine: bool = False) -> dict[str, dict[str, Any]]:
         raw = path.read_bytes()
     except FileNotFoundError:
         return {}
+    text = _decode(raw)  # outside the try: an undecodable file stops a save, never replaced
     try:
-        data = json.loads(_decode(raw))
+        data = json.loads(text)
         if not isinstance(data, dict):
             raise ValueError("not a JSON object")
     except ValueError:

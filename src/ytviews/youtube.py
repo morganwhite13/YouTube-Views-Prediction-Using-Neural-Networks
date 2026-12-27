@@ -22,9 +22,9 @@ from typing import Any
 COST_LIST = 1
 COST_SEARCH = 100
 SEARCH_MAX_PAGES = 3  # caps one query at 300 units
-# errors that mean a bug, not a network problem: never retried
-_PROGRAMMING_ERRORS = (TypeError, ValueError, KeyError, IndexError, AttributeError, NameError,
-                       AssertionError, NotImplementedError)  # fmt: skip
+# Libraries whose status-less errors are transport failures (retried). OSError covers sockets,
+# timeouts, TLS and connection resets; google-auth's TransportError is matched by name.
+_TRANSPORT_MODULES = {"httplib2", "http", "ssl", "urllib3", "requests"}
 MAX_IDS_PER_CALL = 50
 
 _DURATION_RE = re.compile(
@@ -168,10 +168,13 @@ class YouTubeClient:
                 rate_limited = status == 403 and (
                     "rateLimitExceeded" in text or "userRateLimitExceeded" in text
                 )
-                # Without an HTTP status it's a transport failure (sockets, TLS, httplib2,
-                # google-auth, requests...) unless it's one of Python's own errors, i.e. a bug,
-                # which retrying with back-off would only delay.
-                network = status is None and not isinstance(exc, _PROGRAMMING_ERRORS)
+                # Without an HTTP status, only transport failures are worth a back-off; bugs
+                # and permanent errors (revoked credentials: RefreshError) surface at once.
+                network = status is None and (
+                    isinstance(exc, OSError)
+                    or type(exc).__module__.split(".")[0] in _TRANSPORT_MODULES
+                    or type(exc).__name__ == "TransportError"  # google.auth.exceptions
+                )
                 retriable = rate_limited or network or status in (429, 500, 502, 503, 504)
                 if not retriable or attempt == self.max_retries:
                     raise

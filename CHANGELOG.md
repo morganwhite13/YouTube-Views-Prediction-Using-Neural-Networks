@@ -176,7 +176,7 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - YouTube client: channel search reads up to 3 pages until it has the channels asked for (one
   page of 50 videos often held a dozen channels, so `--query` collected far fewer than
   `channels_per_query`), stopping early when a page finds no new channel. Retries cover
-  transport errors (any library), server errors and YouTube's per-user rate-limit 403s, but not
+  transport errors (sockets, httplib2, requests, google-auth), server errors and YouTube's per-user rate-limit 403s, but not
   bugs, which used to wait ~15 s of back-off before surfacing. The
   CLIP image encoder works when sentence-transformers doesn't report its dimension.
 - OCR honours `YTVIEWS_CACHE=0`, and a thumbnail the OCR engine chokes on counts as unreadable
@@ -193,8 +193,9 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   some regions) as unknown, instead of marking every video "not a Short".
 - Saved drafts: a corrupt drafts file is kept aside (`drafts.json.corrupt-<time>`) when saving,
   and an unreadable one stops the save, instead of either being overwritten with just the new
-  draft; the file is UTF-8 on every platform (emoji titles failed on Windows), and files an
-  older version wrote in the Windows encoding still load; a plan saved for a long title no
+  draft; the file is UTF-8 on every platform (emoji titles failed on Windows), files an older
+  version wrote in the Windows encoding still load, and an undecodable one is never re-saved
+  garbled; a plan saved for a long title no
   longer replaces the draft of the same title.
 - `suggest --llm` without an API key falls back to the rule-based ideas with a warning instead of
   crashing; the "emphasised word" idea capitalises a whole word ("iPhone PHONES", not "iPHONE");

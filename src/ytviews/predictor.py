@@ -37,13 +37,20 @@ def is_incompatible_save(exc: BaseException) -> bool:
     import pickle
 
     if isinstance(exc, ModuleNotFoundError):
-        return (exc.name or "").split(".")[0] == "ytviews"  # a renamed ytviews module
+        # a renamed ytviews module, or a private module an upgraded package dropped; only a
+        # whole package that isn't installed here is "missing", not incompatible
+        import importlib.util
+
+        top = (exc.name or "").split(".")[0]
+        return top == "ytviews" or (bool(top) and "." in (exc.name or "")
+                                    and importlib.util.find_spec(top) is not None)  # fmt: skip
     if isinstance(exc, ImportError | MemoryError | OSError):
         return False
     if isinstance(exc, RuntimeError):
         return "state_dict" in str(exc)  # the network's layers changed shape
+    # TypeError: a saved class whose constructor or __setstate__ changed
     return isinstance(
-        exc, pickle.UnpicklingError | AttributeError | IndexError | KeyError | EOFError
+        exc, pickle.UnpicklingError | AttributeError | IndexError | KeyError | EOFError | TypeError
     )
 
 
