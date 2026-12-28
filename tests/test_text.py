@@ -117,3 +117,32 @@ def test_tfidf_encodes_each_distinct_text_once_with_the_same_result():
     assert np.allclose(batch, one_by_one, atol=1e-6)
     assert (batch[0] == batch[2]).all()  # case-insensitive, as before
     assert enc.transform([]).shape == (0, enc.output_dim)
+
+
+def test_tfidf_counts_each_title_once_and_keeps_ngrams_when_words_are_all_rare():
+    from ytviews.text import TfidfSvdEncoder
+
+    # 60 distinct titles, each fetched 3 times; every word is in one title only
+    titles = [f"zq{i}x vb{i}k" for i in range(60)] * 3
+    enc = TfidfSvdEncoder(8).fit(titles)
+    words = [p for _, p in enc._vectorizer.transformer_list if p.analyzer == "word"]
+    assert not words  # no word is in 2 titles: repeats of one title don't count
+    assert enc.output_dim > 1 and enc.transform(titles[:2]).any()  # char n-grams kept
+
+
+def test_the_multilingual_encoder_is_recorded_as_itself():
+    from ytviews.text import MULTILINGUAL_SBERT_MODEL, SentenceTransformerEncoder
+
+    assert SentenceTransformerEncoder(MULTILINGUAL_SBERT_MODEL).kind == "sbert-multi"
+    assert SentenceTransformerEncoder().kind == "sbert"
+
+
+def test_fine_tuned_encoder_handles_an_empty_batch():
+    import numpy as np
+
+    from ytviews.text import FineTunedSentenceEncoder
+
+    enc = FineTunedSentenceEncoder.__new__(FineTunedSentenceEncoder)
+    enc._dim = 384
+    out = FineTunedSentenceEncoder.transform(enc, [])
+    assert out.shape[0] == 0 and out.ndim == 2 and isinstance(out, np.ndarray)

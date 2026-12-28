@@ -46,9 +46,13 @@ class TfidfSvdEncoder:
         self._svd: TruncatedSVD | None = None
 
     def fit(self, texts: list[str]) -> TfidfSvdEncoder:
-        texts = [t.lower() for t in texts]
+        # each distinct text once: every snapshot of a video repeats its title, so counting
+        # rows let any word of a twice-fetched video pass min_df ("in at least 2 videos") and
+        # weighted the vocabulary and the SVD toward videos fetched most often
+        texts = list(dict.fromkeys(t.lower() for t in texts))
         min_df = 2 if len(texts) >= 50 else 1
-        self._vectorizer = make_union(
+        parts = []
+        for vectorizer in (
             TfidfVectorizer(
                 ngram_range=(1, 2), min_df=min_df, sublinear_tf=True, max_features=50_000
             ),
@@ -59,13 +63,18 @@ class TfidfSvdEncoder:
                 sublinear_tf=True,
                 max_features=50_000,
             ),
-        )
-        try:
-            matrix = self._vectorizer.fit_transform(texts)
-        except ValueError:  # no tokens at all (e.g. every description empty, as with Shorts)
+        ):
+            try:  # each on its own: no words left after pruning mustn't drop the n-grams too
+                vectorizer.fit(texts)
+                parts.append(vectorizer)
+            except ValueError:
+                pass
+        if not parts:  # no tokens at all (e.g. every description empty, as with Shorts)
             self._vectorizer, self._svd = None, None
             self._constant = True  # nothing to learn from: one all-zero column
             return self
+        self._vectorizer = make_union(*parts)  # the fitted vectorizers, as they are
+        matrix = self._vectorizer.transform(texts)
         self._constant = False
         n_components = max(1, min(self.dim, matrix.shape[1] - 1, matrix.shape[0] - 1))
         self._svd = TruncatedSVD(n_components=n_components, random_state=0).fit(matrix)
@@ -93,7 +102,11 @@ class TfidfSvdEncoder:
 
 
 class SentenceTransformerEncoder:
-    kind = "sbert"
+    @property
+    def kind(self) -> str:
+        # what make_encoder needs to build it again: the multilingual model was recorded as
+        # plain "sbert", so a retrain quietly switched to the English-only one
+        return "sbert-multi" if self.model_name == MULTILINGUAL_SBERT_MODEL else "sbert"
 
     def __init__(self, model_name: str = DEFAULT_SBERT_MODEL) -> None:
         self.model_name = model_name
@@ -204,11 +217,13 @@ class FineTunedSentenceEncoder(SentenceTransformerEncoder):
     def transform(self, texts: list[str]) -> np.ndarray:
         import torch
 
+        if len(texts) == 0:  # encode([]) is a 1-D (0,) array, which breaks standardising
+            return np.zeros((0, self.output_dim), dtype=np.float32)
         with torch.no_grad():
             out = self._model().encode(
                 list(texts), batch_size=64, normalize_embeddings=True, show_progress_bar=False
             )
-        return np.asarray(out, dtype=np.float32)
+        return np.asarray(out, dtype=np.float32).reshape(len(texts), -1)
 
     def __getstate__(self) -> dict:
         state = self.__dict__.copy()

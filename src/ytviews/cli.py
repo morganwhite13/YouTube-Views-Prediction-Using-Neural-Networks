@@ -1766,7 +1766,12 @@ def update(
         meta = run_experiment(
             df_all, target_dir, split=old.get("split", "time"),
             test_size=old.get("test_size", 0.2),
-            text_encoder=old.get("text_encoder", "auto"),
+            # the loaded encoder knows what it is (meta.json of models saved before said
+            # "sbert" for the multilingual one)
+            text_encoder=(
+                existing.features.encoder_kind if existing is not None
+                else old.get("text_encoder", "auto")
+            ),  # fmt: skip
             image_encoder=old.get("image_encoder", "auto"),
             config=cfg, target=old.get("target", "views"), log=typer.echo,
         )  # fmt: skip

@@ -322,6 +322,14 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   non-English thumbnails read as having no text). Cached readings are kept per OCR settings
   version, so they are read again once after this update. A model trained before this update
   sees slightly different text features for non-English thumbnails; retrain to match.
+- TF-IDF text features count each distinct title once: repeated snapshots of a video made
+  every word of a twice-fetched video pass the "in at least 2 videos" cut and weighted the
+  vocabulary toward videos fetched most often. When every word is rare, the character n-grams
+  are kept instead of falling back to no title features at all. Retrain to pick this up.
+- `--encoder sbert-multi` is recorded as `sbert-multi` (it was saved as `sbert`, so `update`
+  retrained with the English-only model); `update` takes the encoder from the loaded model,
+  which also fixes models saved before.
+- The fine-tuned title encoder returns an empty 2-D batch for no titles (it crashed).
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

@@ -34,10 +34,16 @@ def test_model_ships_a_calibrated_nowcast(trained):
 
 def test_track_forecast(trained):
     model, _ = trained
+    from datetime import datetime, timedelta, timezone
+
     p = Predictor.load(model)
-    expected_now = p.predict(VideoInput(**{**VIDEO.__dict__, "age_days": 1.0}))[0].median
-    ahead = p.track(VIDEO, observed_views=expected_now * 4, observed_age_days=1.0)
-    behind = p.track(VIDEO, observed_views=expected_now / 4, observed_age_days=1.0)
+    # the video as track scores it: published a day ago, not a planned upload published now
+    live = VideoInput(
+        **{**VIDEO.__dict__, "published_at": datetime.now(timezone.utc) - timedelta(days=1)}
+    )
+    expected_now = p.predict(VideoInput(**{**live.__dict__, "age_days": 1.0}))[0].median
+    ahead = p.track(live, observed_views=expected_now * 4, observed_age_days=1.0)
+    behind = p.track(live, observed_views=expected_now / 4, observed_age_days=1.0)
     assert np.isclose(ahead.vs_expected, 4, rtol=0.05)
     f = ahead.forecast
     assert f["days"].min() > 1 and (f["low"] >= ahead.observed_views).all()
