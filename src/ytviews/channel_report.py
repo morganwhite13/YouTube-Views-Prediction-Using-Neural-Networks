@@ -140,7 +140,14 @@ def current_subscribers(rows: pd.DataFrame) -> float:
     video's estimate at publish time, which for a channel that hasn't uploaded in months is
     out of date; ``subscribers_at_fetch`` (from ``load_dataset``) is the count when fetched."""
     col = "subscribers_at_fetch" if "subscribers_at_fetch" in rows else "subscribers"
-    order = rows.sort_values("fetched_at") if "fetched_at" in rows else rows
+    known = rows.dropna(subset=[col])  # a snapshot with the count hidden says nothing
+    if known.empty:
+        return np.nan
+    # the newest *channel* snapshot: each row carries the one nearest its own video fetch,
+    # which for videos last refreshed long ago is an old one
+    by = next((c for c in ("channel_fetched_at", "fetched_at") if c in known
+               and known[c].notna().any()), None)  # fmt: skip
+    order = known.sort_values(by) if by else known
     return float(order[col].iloc[-1])
 
 

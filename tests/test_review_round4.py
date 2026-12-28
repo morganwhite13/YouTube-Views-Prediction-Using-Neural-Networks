@@ -108,3 +108,21 @@ def test_trending_channels_collected_recently_can_be_skipped(monkeypatch):
     store = type("S", (), {"upsert_videos": lambda self, *a, **kw: 0})()
     collect.collect_trending(client, store, skip_fresh_days=1.0)
     assert seen["skip_fresh_days"] == 1.0
+
+
+def test_current_subscribers_uses_the_newest_channel_snapshot_with_a_count():
+    import numpy as np
+    import pandas as pd
+
+    from ytviews.channel_report import current_subscribers
+
+    t = pd.Timestamp
+    rows = pd.DataFrame({
+        "fetched_at": [t(d, tz="UTC") for d in ("2026-01-01", "2026-01-02", "2026-02-01")],
+        "channel_fetched_at": [t(d, tz="UTC") for d in ("2026-06-01", "2026-01-02", "2026-02-01")],
+        "subscribers_at_fetch": [500_000.0, 300_000.0, np.nan],
+        "subscribers": [1.0, 1.0, 1.0],
+    })  # fmt: skip
+    # the June channel snapshot is newest, though its video was fetched first; the latest
+    # video row's snapshot hides the count
+    assert current_subscribers(rows) == 500_000.0

@@ -240,6 +240,9 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   uploads that came after it, and upload ages are matched to the views given; length-based
   Shorts use 60 s before 2024-10-15 and 3 minutes after; videos without a channel id no longer
   share one channel's history. Retrain to pick these up.
+- The channel report, `next_video` and the competitor report's views per subscriber use the
+  newest channel snapshot that shows a subscriber count, rather than the one matched to the
+  most recently fetched video (which could be months old, or hidden).
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
