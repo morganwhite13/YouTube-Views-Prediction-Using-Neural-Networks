@@ -10,7 +10,13 @@ import pandas as pd
 import streamlit as st
 
 from ytviews.categories import CATEGORY_NAMES
-from ytviews.drafts import delete_draft, load_drafts, range_sentence, save_draft
+from ytviews.drafts import (
+    delete_draft,
+    load_drafts,
+    parse_view_counts,
+    range_sentence,
+    save_draft,
+)
 from ytviews.evaluate import OURS_NAME
 from ytviews.predictor import Predictor, VideoInput, model_stamp
 
@@ -57,15 +63,33 @@ for _k, _v in DRAFT_FIELDS.items():
     st.session_state.setdefault(_k, _v)
 
 
+# Widget bounds a draft must respect (an out-of-range value makes the widget raise).
+DRAFT_BOUNDS = {"minutes": (0.0, None), "days": (1, 365), "subscribers": (0, None),
+                "video_count": (0, None)}  # fmt: skip
+
+
+def _draft_value(k: str, value, default):
+    try:
+        v = type(default)(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    lo, hi = DRAFT_BOUNDS.get(k, (None, None))
+    if isinstance(v, float) and v != v:  # NaN
+        return default
+    if lo is not None and v < lo or hi is not None and v > hi:
+        return default
+    return v
+
+
 def _load_draft(name: str) -> None:
-    """Fill the form from a saved draft (runs before the widgets are drawn)."""
+    """Fill the form from a saved draft (runs before the widgets are drawn).
+
+    Fields the draft lacks go back to their defaults, so nothing from the previous form is
+    mixed in; values outside a widget's bounds (a hand-edited file) fall back the same way.
+    """
     fields = load_drafts().get(name, {})
     for k, default in DRAFT_FIELDS.items():
-        if k in fields:
-            try:
-                st.session_state[k] = type(default)(fields[k])
-            except (TypeError, ValueError):
-                st.session_state[k] = default
+        st.session_state[k] = _draft_value(k, fields[k], default) if k in fields else default
 
 
 def _draft_fields() -> dict:
@@ -80,6 +104,12 @@ with st.sidebar:
         predictor = load_model(model_key)
     except FileNotFoundError as exc:
         st.error(str(exc))
+        st.stop()
+    except Exception as exc:  # noqa: BLE001 - a bad backend setting, missing onnxruntime, ...
+        st.error(
+            f"Could not load the model in {model_path} ({type(exc).__name__}: {exc}). If it "
+            "is being retrained right now, reload the page in a minute."
+        )
         st.stop()
     if predictor.features.outdated:  # every prediction would fail with a traceback
         st.error(
@@ -105,12 +135,11 @@ with st.sidebar:
         help="The single most useful input: how your last ~10 videos did.",
         key="recent",
     )
-    recent = []
-    for x in recent_raw.replace(",", "\n").split():
-        try:
-            recent.append(float(x))
-        except ValueError:
-            st.warning(f"Ignored {x!r}: not a number.")
+    recent, ignored = parse_view_counts(recent_raw)
+    for x in ignored:
+        st.warning(f"Ignored {x!r}: not a view count.")
+    if recent:  # say how it was read: "12,345" is one number, not 12 and 345
+        st.caption(f"Read {len(recent)} uploads, median {fmt(float(pd.Series(recent).median()))}.")
     video_count = st.number_input(
         "Total videos on channel (optional)", min_value=0, key="video_count"
     )
@@ -225,6 +254,10 @@ with plan_tab:
             key="plan_llm",
             help="Needs ANTHROPIC_API_KEY on the server; a paid API call.",
         )
+    # everything the plan depends on: a different model, timezone, titles or thumbnails
+    # make the shown plan stale, not only the form
+    plan_inputs = (model_key, _key(base), plan_zone, plan_titles, plan_llm,
+                   tuple(f.file_id for f in plan_thumbs or []))  # fmt: skip
     if st.button("Make a plan", type="primary"):
         with st.spinner("Trying titles, thumbnails and publish times..."):
             st.session_state["plan"] = make_plan(
@@ -233,9 +266,9 @@ with plan_tab:
                 thumbnails=_save_uploads(plan_thumbs, "ytviews_plan"),
                 timezone_name=plan_zone, use_llm=plan_llm,
             )  # fmt: skip
-            st.session_state["plan_for"] = _key(base)
+            st.session_state["plan_for"] = plan_inputs
     plan = st.session_state.get("plan")
-    if plan is not None and st.session_state.get("plan_for") != _key(base):
+    if plan is not None and st.session_state.get("plan_for") != plan_inputs:
         st.info("The form changed since this plan was made; make a new plan to update it.")
     if plan is not None:
         st.markdown("#### 1. The result")
@@ -328,11 +361,13 @@ with predict_tab:
 
 with compare_tab:
     st.write("Enter alternative titles (one per line) to see which one the model prefers.")
-    raw = st.text_area(
-        "Candidate titles",
+    # seeded once and kept in session state: a default that contains the title would make
+    # a new widget (and drop the user's list) every time the title changes
+    st.session_state.setdefault(
+        "candidates",
         "\n".join([title, "Minecraft Survival Tutorial - Part 3", "$1 vs $10,000 Minecraft Build"]),
-        height=140,
     )
+    raw = st.text_area("Candidate titles", height=140, key="candidates")
     titles = [t.strip() for t in raw.splitlines() if t.strip()]
     if titles:
         ranked = run(model_key, "compare_titles", _key(base), titles)
@@ -444,6 +479,6 @@ with report_tab:
     if image.exists():
         st.image(str(image))
     if report.exists():
-        st.markdown(report.read_text())
+        st.markdown(report.read_text(encoding="utf-8"))
     if meta.get("importance"):
         st.bar_chart(pd.Series(meta["importance"], name="MAE increase"), horizontal=True)

@@ -41,7 +41,7 @@ youtube = ["google-api-python-client>=2.100"]
 text = ["sentence-transformers>=2.2"]
 gbm = ["lightgbm>=4.0"]
 plots = ["matplotlib>=3.7"]
-app = ["streamlit>=1.43"]
+app = ["streamlit>=1.50"]  # chart sort= and width="stretch"
 api = ["fastapi>=0.110", "uvicorn>=0.29", "httpx>=0.27"]
 llm = ["anthropic>=1.0"]
 faces = ["opencv-python-headless>=4.8,<5"]

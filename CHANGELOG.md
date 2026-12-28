@@ -288,6 +288,16 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - `benchmark` keeps what it collected when the API errors part-way (for example a wrong
   `--region`: the codes are ISO, `GB` not `UK`) and carries on with a hint, instead of
   stopping with a traceback.
+- Streamlit app: recent-upload views typed with thousands separators (`12,345`) are read as
+  one number each (they were split into 12 and 345, so predictions came out ~100x too low),
+  and the app says how many it read; NaN, infinite and negative values are ignored with a
+  warning. Loading a draft resets fields the draft lacks and ignores out-of-range values
+  instead of crashing; a model that fails to load (for example mid-retrain) shows a message,
+  not a traceback; a plan is flagged stale when the model, timezone, titles or thumbnails
+  change; edited Compare titles survive a title change; the model report reads as UTF-8.
+  The app needs Streamlit 1.50 or newer (it uses chart `sort=` and `width="stretch"`).
+- `suggest --llm` also falls back quietly when the SDK's missing-key message names
+  credentials rather than authentication.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

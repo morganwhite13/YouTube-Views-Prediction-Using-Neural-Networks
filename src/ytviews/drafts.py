@@ -10,7 +10,9 @@ from __future__ import annotations
 import json
 import locale
 import logging
+import math
 import os
+import re
 import tempfile
 import threading
 from datetime import datetime, timezone
@@ -146,3 +148,28 @@ def range_sentence(
             f"{coverage:.0%} of the time."
         )
     return text
+
+
+_THOUSANDS = re.compile(r"^\d{1,3}(,\d{3})+(\.\d+)?$")
+
+
+def parse_view_counts(text: str) -> tuple[list[float], list[str]]:
+    """View counts typed by a person: one per line, or comma/space separated.
+
+    ``12,345`` is one number (a thousands separator), not 12 and 345; anything that isn't a
+    finite count >= 0 is returned in the second list so the caller can say it was ignored.
+    """
+    values, ignored = [], []
+    for token in text.split():  # lines and spaces
+        parts = [token] if _THOUSANDS.match(token) else token.split(",")
+        for part in filter(None, (p.strip() for p in parts)):
+            try:
+                v = float(part.replace(",", "").replace("_", ""))
+            except ValueError:
+                ignored.append(part)
+                continue
+            if math.isfinite(v) and v >= 0:
+                values.append(v)
+            else:
+                ignored.append(part)
+    return values, ignored

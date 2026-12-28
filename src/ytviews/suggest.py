@@ -171,7 +171,9 @@ def claude_variants(
         log.warning("Could not use the Claude API: %s", exc)
         return []
     except TypeError as exc:  # how the SDK reports missing credentials; anything else is a bug
-        if "authentication" not in str(exc):
+        # "Could not resolve authentication method..." (SDK 0.x-2.x); "credentials" covers
+        # rewordings that name the credential providers instead
+        if not any(w in str(exc).lower() for w in ("authentication", "credential")):
             raise
         log.warning("No Claude API key found (set ANTHROPIC_API_KEY): %s", exc)
         return []
