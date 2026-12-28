@@ -28,6 +28,7 @@ and keeps the model's own range; ``calibrated`` is then False and callers should
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -155,8 +156,8 @@ def track(
     if video.published_at is None:  # a live video: published observed_age_days ago, not "now"
         # (otherwise it is scored as a planned upload: publish hour and weekday of the current
         # time, and counted as one more upload on the channel)
-        published = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=float(observed_age_days))
-        video = replace(video, published_at=published.to_pydatetime())
+        published = datetime.now(timezone.utc) - timedelta(days=float(observed_age_days))
+        video = replace(video, published_at=published)
     now = replace(video, age_days=float(observed_age_days))
     m1 = float(reg.predict(feats.transform(pd.DataFrame([now.to_row()])))[0])
     e1 = float(log_views(observed_views)) - m1
