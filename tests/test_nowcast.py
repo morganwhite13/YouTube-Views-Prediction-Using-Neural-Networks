@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import pytest
 
 from ytviews.nowcast import FALLBACK, snapshot_pairs
 from ytviews.predictor import Predictor, VideoInput
@@ -26,9 +27,8 @@ def test_model_ships_a_calibrated_nowcast(trained):
     _, meta = trained
     nc = meta["nowcast"]
     assert nc["calibrated"] and nc["n_pairs"] >= 20
-    assert nc["form"] == "decay"
-    # a day-old surprise, a week later (h = log 7): it largely persists in the synthetic data
-    assert 0.3 < 1 + np.log(7) * (nc["b"] + nc["c"] * np.log1p(1.0)) < 1.5
+    assert nc["form"] == "ramp"
+    assert 0.3 < nc["b"] + nc["c"] * np.log1p(1.0) < 1.5  # a day-old surprise largely persists
     assert nc["resid_q"][0] < 0 < nc["resid_q"][1]
 
 
@@ -77,9 +77,9 @@ def test_early_views_beat_the_model_alone_on_held_out_pairs(synthetic_df, traine
     e1 = log_views(early["views"].to_numpy()) - pe
     ages = (early["fetched_at"] - early["published_at"]).dt.total_seconds().to_numpy() / 86400
     late_ages = (late["fetched_at"] - late["published_at"]).dt.total_seconds().to_numpy() / 86400
-    from ytviews.nowcast import _persisted
+    from ytviews.nowcast import surprise_ahead
 
-    nowcast = pl + nc["a"] + _persisted(nc, e1, np.log1p(ages), np.log(late_ages / ages))
+    nowcast = pl + surprise_ahead(nc, e1, ages, np.log(late_ages / ages))
     assert np.abs(nowcast - yl).mean() < 0.6 * np.abs(pl - yl).mean()
 
 
@@ -175,3 +175,16 @@ def test_track_of_a_live_video_without_a_publish_time(trained):
     unknown = p.track(VideoInput(**{**live, "published_at": None}), 5000, 2.0)
     # the same video: not scored as a planned upload published "now"
     assert np.isclose(given.expected_views, unknown.expected_views, rtol=1e-3)
+
+
+def test_forecast_ramps_from_the_observed_surprise_to_the_fit():
+    from ytviews.nowcast import MIN_RATIO, surprise_ahead
+
+    nc = {"form": "ramp", "a": 0.1, "b": 0.5, "c": 0.0}
+    assert surprise_ahead(nc, 1.0, 2.0, 0.0) == pytest.approx(1.0)  # nothing to fade yet
+    assert surprise_ahead(nc, 1.0, 2.0, np.log(MIN_RATIO)) == pytest.approx(0.6)
+    assert surprise_ahead(nc, 1.0, 2.0, 3.0) == pytest.approx(0.6)
+    old = {"a": 0.1, "b": 0.5, "c": 0.0}  # saved without a form: the fit at every horizon
+    assert surprise_ahead(old, 1.0, 2.0, 0.0) == pytest.approx(0.6)
+    decay = {"form": "decay", "a": 0.0, "b": -0.1, "c": 0.0}
+    assert surprise_ahead(decay, 1.0, 2.0, 2.0) == pytest.approx(0.8)

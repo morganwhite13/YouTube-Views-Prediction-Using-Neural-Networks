@@ -311,13 +311,13 @@ PyTorch models themselves.
   side. The factors are calibrated on that inner split so that about 10% of outcomes fall below
   p10 and 10% above p90, even when errors are lopsided.
 * **Early-views forecast:** how much of an early lead or lag persists is measured on held-out
-  videos that were fetched at two ages (`ytviews refresh` creates these). A lead persists in
-  full right after it is seen and fades or grows with how far ahead the forecast reaches;
-  very early surprises fade faster. On the synthetic data, calibrated on half of the
-  held-out videos and scored on the other half (94 pairs, the early snapshot mostly under
-  3.5 days), the forecast's log error is 0.150, against 0.508 for the model without the
-  early views and 0.187 for assuming the early lead stays exactly as it is; its p10–p90
-  range covers 83%.
+  videos that were fetched at two ages (`ytviews refresh` creates these), and very early
+  surprises count for less. A forecast only hours ahead stays next to the views just seen,
+  then moves to the measured persistence. On the synthetic data, calibrated on half of the
+  held-out videos and scored on the other half (121 pairs, the early snapshot mostly under
+  3.2 days), the forecast's log error is 0.141, against 0.536 for the model without the
+  early views and 0.147 for assuming the early lead stays exactly as it is; its p10–p90
+  range covers 88%.
 * **Embedding cache:** pretrained text and image embeddings are cached on disk by content hash
   (`~/.cache/ytviews`; `YTVIEWS_CACHE=0` turns it off), so retraining, tuning and backtests
   don't re-encode the same titles and thumbnails.
@@ -349,28 +349,28 @@ both tables and a short one to paste here.
 
 | model | MAE (log) | R² (log) | median factor error | within 2× | p10–p90 coverage |
 |---|---|---|---|---|---|
-| **ytviews (network + LightGBM blend), tuned** | **0.508** | **0.880** | **1.50×** | **72%** | 86% |
-| neural net only, tuned | 0.531 | 0.870 | 1.55× | 71% | 93% |
-| LightGBM (all features) | 0.609 | 0.811 | 1.60× | 65% | – |
-| ridge (all features) | 0.642 | 0.791 | 1.62× | 63% | – |
-| channel heuristic | 0.782 | 0.702 | 1.87× | 55% | – |
-| global median | 1.629 | −0.172 | 3.81× | 26% | – |
+| **ytviews (network + LightGBM blend), tuned** | **0.520** | **0.896** | **1.59×** | **73%** | 83% |
+| neural net only, tuned | 0.564 | 0.881 | 1.63× | 69% | 83% |
+| LightGBM (all features) | 0.522 | 0.881 | 1.57× | 72% | – |
+| ridge (all features) | 0.622 | 0.828 | 1.65× | 64% | – |
+| channel heuristic | 0.721 | 0.769 | 1.83× | 56% | – |
+| global median | 1.639 | −0.179 | 3.99× | 29% | – |
 
-*Median factor error 1.50× = the typical prediction is within ~1.5× of the true view count.
-A second training seed gives 0.505 for the blend (84% coverage). The test set is the newest
-videos, and a third of them are under a week old, as in a real collection of recent uploads.
-Regenerated in December 2026 after several leakage fixes (a video's own future views in its
-channel average, channel history and video counts taken after publishing, and later uploads'
-views in the channel average): earlier versions of this table were better (0.493, then 0.500)
-partly because of those leaks.*
+*Median factor error 1.59× = the typical prediction is within ~1.6× of the true view count.
+A second training seed gives 0.522 for the blend (87% coverage). The test set is the newest
+videos, and over a third of them are under a week old, as in a real collection of recent
+uploads. Regenerated in December 2026 on fixed synthetic data: earlier versions had view
+counts that went down between snapshots for a fifth of videos and uploads out of date order,
+and before that, leaks (a video's own future views in its channel average, channel history
+taken after publishing). Numbers across those versions aren't comparable.*
 
 The synthetic data includes videos whose views keep growing or fade over months, which no
 pre-publication signal can predict; that sets a floor on the error. The network alone and
-LightGBM trade places depending on the split, and their blend (60% network here, chosen on an
-inner split) beats both. The blend's p10–p90 range is re-calibrated on that inner split too;
-here it covers 86% of outcomes (84% with the second seed), a little above the 80% target; the
-training report also breaks coverage down by channel size and video age (84–89% across those
-groups).
+LightGBM trade places depending on the split (here LightGBM is level with the blend), and
+their blend (60% network here, chosen on an inner split) is at least as good as either. The
+blend's p10–p90 range is re-calibrated on that inner split too; here it covers 83% of outcomes
+(87% with the second seed), a little above the 80% target; the training report also breaks
+coverage down by channel size and video age (80–86% across those groups).
 `ytviews tune` (16 trials, scored on an inner validation split that never touches the test
 set) chose the settings used. On real data, compare against the baselines
 yourself: they are in every report for that reason.
@@ -380,15 +380,15 @@ everything before each cutoff, test on the next slice). On the same synthetic da
 
 | model | mean MAE (log) over 4 folds | spread (std) | within 2× |
 |---|---|---|---|
-| **blend** | **0.625** | 0.101 | 64% |
-| neural net only | 0.630 | 0.100 | 64% |
-| LightGBM | 0.666 | 0.094 | 62% |
-| channel heuristic | 0.789 | 0.028 | 52% |
+| **blend** | **0.540** | 0.029 | 68% |
+| neural net only | 0.560 | 0.014 | 67% |
+| LightGBM | 0.580 | 0.048 | 65% |
+| channel heuristic | 0.740 | 0.026 | 55% |
 
 *(Tuned settings, 5-network ensembles. The blend's mix is chosen in each fold as training
-chooses it: 20% network in the first fold, 50% in the others.)*
+chooses it: 40%, 60%, 50% and 50% network.)*
 
-The blend wins in every fold. The learned models are weakest in the earliest fold, where they
+The blend wins in every fold. The learned models are weakest in the earliest folds, where they
 have the least training data, and best in the latest; the channel heuristic barely changes.
 
 ![Report](https://raw.githubusercontent.com/morganwhite13/YouTube-Views-Prediction-Using-Neural-Networks/main/docs/images/report.png)
@@ -397,7 +397,7 @@ On the synthetic data the network recovers what was planted: channel size first,
 history and video age (how far into its launch curve a video is), then title wording and
 thumbnail design. It finds the planted publish-time effect only partly: US afternoons and
 evenings +22% over nights (planted +42%) and weekends +8% (planted +16%), averaged over two seeds
-and nine example videos. Timing is a small effect next to channel size and history, so treat
+and nine example videos (measured on the earlier version of the synthetic data). Timing is a small effect next to channel size and history, so treat
 `ytviews when` as a tie-breaker. For comparison, v1 reported a log-scale MAE
 of 1.73 on 552 videos, with a random split and no baseline. That number isn't comparable to the
 table above (different data and split), but `ytviews train --split random` reproduces v1's
@@ -542,8 +542,8 @@ says what to do about each problem. The usual messages:
   audit, train with `--no-refit` so the saved model hasn't seen the newest uploads.
 * **Optional extras, not the default:** `--encoder sbert-ft` fine-tunes the title encoder on
   your training titles (it learns what a title adds beyond channel, timing and format). On the
-  synthetic data it beat the frozen sentence-transformer (MAE 0.662 vs 0.683) but not TF-IDF
-  (0.617), whose keyword features suit the templated synthetic titles; judge it on real data
+  earlier synthetic data it beat the frozen sentence-transformer (MAE 0.662 vs 0.683) but not
+  TF-IDF (0.617), whose keyword features suit the templated synthetic titles; judge it on real data
   with `ytviews compare-models`. One caveat: the encoder is fine-tuned on the same training
   rows the network then learns from, so their title embeddings carry a little of their own
   answer; on test videos they can't, which can make the network over-trust titles and the

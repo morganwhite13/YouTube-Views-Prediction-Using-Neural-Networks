@@ -333,6 +333,10 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - Synthetic data: cumulative views never go down (a fifth of repeat snapshots had fewer views
   than the one before), each channel's uploads are in date order, and no upload is dated in
   the future. Benchmarks on the synthetic data were re-run; see the README.
+- Early-views forecast: back to fitting how much of an early surprise persists directly, with
+  a forecast only hours ahead ramped in from the views just seen. On the corrected synthetic
+  data the horizon-decay form was worse (log error 0.146 vs 0.141); models saved with it keep
+  working.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
