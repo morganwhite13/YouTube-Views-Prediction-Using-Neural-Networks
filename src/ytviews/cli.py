@@ -6,7 +6,7 @@ import dataclasses
 import json
 import logging
 import shutil
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated
 
@@ -571,9 +571,8 @@ def _stored_video(db: Path, video_id: str):
     if rows.empty:
         raise typer.BadParameter(f"video {video_id} is not in {db}")
     row = rows.iloc[-1]
-    channel = df[df["channel_id"] == row["channel_id"]].sort_values("fetched_at")
-    earlier = channel.drop_duplicates("video_id", keep="last")
-    earlier = earlier[earlier["published_at"] < row["published_at"]]
+    channel = df[df["channel_id"] == row["channel_id"]]
+    earlier = channel[channel["published_at"] < row["published_at"]]  # every snapshot
     hours = (row["fetched_at"] - row["published_at"]).total_seconds() / 3600
     return _video_from_row(row, earlier), float(row["views"]), hours
 
@@ -615,6 +614,8 @@ def track(
             duration=duration, channel_id=channel_id, recent_views=recent_views,
             thumbnail=thumbnail,
         )  # fmt: skip
+        if hours > 0:  # it went live that long ago, not now (publish hour, count, history)
+            video.published_at = datetime.now(timezone.utc) - timedelta(hours=hours)
     if hours <= 0:
         raise typer.BadParameter("the video must have been published before it was fetched")
     nc = p.track(video, views, hours / 24)

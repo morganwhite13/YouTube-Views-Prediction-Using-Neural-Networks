@@ -102,7 +102,8 @@ def recentre(nowcast: dict, features: FeatureBuilder, reg: NeuralRegressor, df: 
     e1 = log_views(early["views"].to_numpy()) - reg.predict(features.transform(early))
     e2 = log_views(late["views"].to_numpy()) - reg.predict(features.transform(late))
     la = np.log1p(age_days(early).to_numpy())
-    a = float(np.median(e2 - e1 * (nowcast["b"] + nowcast["c"] * la)))
+    # the mean, as the least-squares fit's intercept: the stored residual range is around it
+    a = float(np.mean(e2 - e1 * (nowcast["b"] + nowcast["c"] * la)))
     return dict(nowcast, a=a)
 
 

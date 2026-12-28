@@ -249,6 +249,13 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - Importing several v1 files keeps each file's subscriber count as a snapshot (only the first
   was kept for a channel already stored, so growth couldn't be estimated), and a newer file
   updates a channel row that came from an older one.
+- `track`: with `--title/--views/--hours` the video is dated `--hours` ago, not "published
+  now" (publish hour, channel count and history were those of a planned upload, and its own
+  views could enter its history); a live video's own entry in the channel's list (within an
+  hour of its publish time) is never part of its history or gap; `--video-id` and the channel
+  report's live uploads count earlier uploads as they were when the video went up, and no
+  longer drop them when the database is old. The nowcast's refit intercept uses the mean, as
+  the fit does, so the stored range stays centred.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

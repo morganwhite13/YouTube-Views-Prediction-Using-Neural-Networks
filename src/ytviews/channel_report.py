@@ -106,10 +106,20 @@ def _heatmap(grid: pd.DataFrame) -> str:
 
 
 def _video_from_row(row: pd.Series, earlier: pd.DataFrame) -> VideoInput:
-    """A ``VideoInput`` for a stored video, with the channel's *earlier* uploads as context."""
+    """A ``VideoInput`` for a stored video, with the channel's *earlier* uploads as context.
+
+    ``earlier`` may hold several snapshots per upload: each is counted as it was when this
+    video went up (its last snapshot by then, else its first), as training does
+    (``features._history_as_of_publish``), not with views gained since.
+    """
     tags = row.get("tags")
     thumb = row.get("thumbnail_path")
-    recent = earlier.sort_values("published_at").tail(10)[::-1]
+    snaps = earlier.sort_values("fetched_at")
+    by_then = snaps[snaps["fetched_at"] <= row["published_at"]]
+    asof = pd.concat([by_then.drop_duplicates("video_id", keep="last"),
+                      snaps.drop_duplicates("video_id", keep="first")])  # fmt: skip
+    asof = asof.drop_duplicates("video_id", keep="first")  # the one by then, if any
+    recent = asof.sort_values("published_at").tail(10)[::-1]
     ages = (recent["fetched_at"] - recent["published_at"]).dt.total_seconds() / 86400
     return VideoInput(
         title=str(row["title"]),
@@ -124,6 +134,7 @@ def _video_from_row(row: pd.Series, earlier: pd.DataFrame) -> VideoInput:
         else float(row["channel_video_count"]),
         recent_video_views=recent["views"].astype(float).tolist(),
         recent_video_age_days=ages.tolist(),
+        history_as_of_publish=True,
         thumbnail_path=thumb if isinstance(thumb, str) and thumb else None,
         # as training reads these columns: a missing caption flag is 0 (NaN would be truthy)
         caption=not pd.isna(row.get("caption")) and bool(row.get("caption")),
@@ -196,7 +207,7 @@ def live_uploads(
     for (_, row), a in zip(latest.iterrows(), age, strict=True):
         if not 0 < a < min(max_age_days, horizon_days):
             continue
-        earlier = latest[latest["published_at"] < row["published_at"]]
+        earlier = videos[videos["published_at"] < row["published_at"]]  # every snapshot
         nc = predictor.track(_video_from_row(row, earlier), float(row["views"]), float(a),
                              days=(horizon_days,))  # fmt: skip
         f = nc.forecast.iloc[-1]

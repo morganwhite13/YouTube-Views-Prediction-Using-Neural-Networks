@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 
 from .blend import BlendedRegressor
-from .features import FeatureBuilder, history_from_recent, numeric_frame
+from .features import SAME_UPLOAD_DAYS, FeatureBuilder, history_from_recent, numeric_frame
 
 if TYPE_CHECKING:
     from .train import NeuralRegressor
@@ -139,6 +139,11 @@ class VideoInput:
     # ``recent_video_age_days`` (the newest upload's age now, plus the wait until
     # ``published_at``) when given, else unknown.
     days_since_last_upload: float | None = None
+    # True: ``recent_video_*`` already describe the uploads before this video, as they were
+    # when it went up, ages included (a stored video, as in training); they're used as given.
+    # False: they're the channel's uploads now, with ages as of now, and any that came after
+    # ``published_at`` are left out.
+    history_as_of_publish: bool = False
 
     def to_json(self) -> str:
         """Stable JSON form (used as a cache key); ``from_json`` restores it exactly."""
@@ -190,7 +195,7 @@ class VideoInput:
             "default_language": self.language or "",
             "is_short": np.nan if self.is_short is None else float(self.is_short),
         }
-        wait = (published - now).total_seconds() / 86400
+        wait = 0.0 if self.history_as_of_publish else (published - now).total_seconds() / 86400
         row.update(history_from_recent(self.recent_video_views, self.recent_video_age_days, wait))
         row["gap_days"] = self._gap_days(published, now)
         return row
@@ -205,7 +210,11 @@ class VideoInput:
         # are skipped, so the newest one before it counts.
         now = now or datetime.now(timezone.utc)
         wait = (published - now).total_seconds() / 86400
-        gaps = [float(a) + wait for a in self.recent_video_age_days if float(a) + wait >= 0]
+        gaps = [float(a) + wait for a in self.recent_video_age_days]
+        if wait < 0:  # a live video: the channel's list may include the video itself
+            gaps = [g for g in gaps if g > SAME_UPLOAD_DAYS]
+        else:
+            gaps = [g for g in gaps if g >= 0]
         return min(gaps) if gaps else np.nan
 
 

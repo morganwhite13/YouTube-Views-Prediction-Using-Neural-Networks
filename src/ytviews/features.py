@@ -308,6 +308,7 @@ def drop_thumbnails(
 
 
 SHORTS_3MIN_FROM = pd.Timestamp("2024-10-15", tz="UTC")
+SAME_UPLOAD_DAYS = 1 / 24  # an upload this close to a live video's publish time is that video
 
 
 def history_from_recent(
@@ -324,7 +325,9 @@ def history_from_recent(
     views = np.asarray(recent_views or [], dtype=float)
     ages = np.asarray(recent_age_days or [], dtype=float)[: views.size]  # the same uploads
     if ages.size == views.size and wait_days < 0:
-        before = ages + wait_days >= 0
+        # strictly before, with an hour's slack: the channel's list may include the video
+        # itself (age ~ its own), which would put its own views in its history
+        before = ages + wait_days > SAME_UPLOAD_DAYS
         views, ages = views[before], ages[before]
     views, ages = views[:HISTORY_WINDOW], ages[:HISTORY_WINDOW]
     if views.size == 0:

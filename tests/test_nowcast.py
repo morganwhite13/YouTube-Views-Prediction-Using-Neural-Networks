@@ -85,3 +85,58 @@ def test_forecast_range_widens_with_the_horizon(trained):
     # models saved before the scaled range keep their one fixed width
     p.meta["nowcast"] = {k: v for k, v in nc.items() if k not in ("spread", "resid_qz")}
     assert len(p.track(VIDEO, observed_views=5_000, observed_age_days=1.0).forecast) > 0
+
+
+def test_recentre_uses_the_mean_like_the_fit(monkeypatch):
+    from ytviews import nowcast as nc_mod
+
+    class Reg:
+        def predict(self, x):
+            return np.zeros(len(x))
+
+    class Features:
+        def transform(self, df):
+            return df
+
+    t = pd.Timestamp
+    early = pd.DataFrame({"views": [np.expm1(1.0)] * 30, "published_at": t("2024-01-01", tz="UTC"),
+                          "fetched_at": t("2024-01-03", tz="UTC")})  # fmt: skip
+    skew = np.r_[np.zeros(27), [5.0, 5.0, 5.0]]  # mostly no surprise, a few big ones
+    late = early.assign(views=np.expm1(1.0 + skew), fetched_at=t("2024-02-01", tz="UTC"))
+    monkeypatch.setattr(nc_mod, "snapshot_pairs", lambda df: (early, late))
+    out = nc_mod.recentre({"calibrated": True, "b": 1.0, "c": 0.0}, Features(), Reg(), None)
+    assert np.isclose(out["a"], skew.mean())  # the median (0) would shift the stored range
+
+
+def test_a_stored_video_counts_earlier_uploads_as_they_were_when_it_went_up():
+    from ytviews.channel_report import _video_from_row
+
+    t = pd.Timestamp
+    row = pd.Series({"title": "new", "category_id": "20", "published_at": t("2024-03-01", tz="UTC"),
+                     "views": 10.0})  # fmt: skip
+    utc = [t(d, tz="UTC") for d in ("2024-02-25", "2024-09-01", "2024-09-01")]
+    earlier = pd.DataFrame({
+        "video_id": ["a", "a", "b"],
+        "published_at": [t("2024-02-01", tz="UTC")] * 2 + [t("2024-02-20", tz="UTC")],
+        "fetched_at": utc,
+        "views": [1_000.0, 50_000.0, 7_000.0],
+    })  # fmt: skip
+    v = _video_from_row(row, earlier)
+    # a: its snapshot from before the video (1,000), not six months later; b: only a later one
+    assert v.recent_video_views == [7_000.0, 1_000.0]
+    assert v.to_row()["hist_count"] == 2  # an old database no longer drops them
+
+
+def test_a_live_video_is_not_part_of_its_own_history():
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    # "published 20 hours ago" (rounded); the channel's list includes the video itself, really
+    # 20.5 hours old, and two earlier uploads
+    v = VideoInput(title="t", published_at=now - timedelta(hours=20), channel_video_count=10,
+                   recent_video_views=[5000.0, 100.0, 300.0],
+                   recent_video_age_days=[20.5 / 24, 5.0, 9.0])  # fmt: skip
+    row = v.to_row()
+    assert row["hist_count"] == 2  # not its own 5,000 views
+    assert abs(row["gap_days"] - (5.0 - 20 / 24)) < 1e-6  # the upload before it, not itself
+    assert row["channel_video_count"] == 10.0  # already out: no +1 for a planned upload

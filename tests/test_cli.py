@@ -265,3 +265,24 @@ def test_report_html_escapes_model_metadata(trained, tmp_path):
     assert r.exit_code == 0, r.output
     page = out.read_text()
     assert "<img src=x" not in page and "&lt;img src=x" in page
+
+
+def test_track_by_title_dates_the_video_hours_ago(trained, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from ytviews.predictor import Predictor
+
+    model, _ = trained
+    seen = []
+    real = Predictor.track
+
+    def spy(self, video, *a, **k):
+        seen.append(video.published_at)
+        return real(self, video, *a, **k)
+
+    monkeypatch.setattr(Predictor, "track", spy)
+    r = runner.invoke(app, ["track", "--title", "x", "--views", "5000", "--hours", "20",
+                            "--model", str(model)])  # fmt: skip
+    assert r.exit_code == 0, r.output
+    expected = datetime.now(timezone.utc) - timedelta(hours=20)
+    assert seen and abs((seen[0] - expected).total_seconds()) < 60  # not "published now"
