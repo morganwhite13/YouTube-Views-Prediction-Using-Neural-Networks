@@ -74,3 +74,46 @@ def test_channels_with_the_same_name_stay_separate(trained, latest):
     assert result.raw.shape[1] == 3
     with pytest.raises(ValueError, match="listed once"):
         compare_channels(p, latest, [ids[0], ids[0]])
+
+
+def test_style_hints_ignore_a_single_short_and_use_recent_pace():
+    from ytviews.competitors import style_hints
+
+    raw = pd.DataFrame({
+        "mine": {"vs model (median)": 1.0, "Shorts share": 0.0, "uploads per week": 1.0},
+        "leader": {"vs model (median)": 2.0, "Shorts share": 1 / 30, "uploads per week": 3.0},
+    })  # fmt: skip
+    for m in ("median length (min)", "title length (chars)", "titles with a number",
+              "titles with a question", "title caps ratio", "thumbnail brightness",
+              "thumbnail saturation"):  # fmt: skip
+        raw.loc[m] = [1.0, 1.0]
+    hints = style_hints(raw, "mine", ["leader"])
+    assert not any("Shorts share" in h for h in hints)  # 3% vs 0% is one video, not a style
+    assert any("uploads per week" in h for h in hints)
+
+
+def test_a_channel_without_a_title_is_named_by_its_id():
+    import numpy as np
+
+    from ytviews.competitors import _channel_name
+
+    assert _channel_name(pd.DataFrame({"channel_title": [np.nan]}), "UC1") == "UC1"
+    assert _channel_name(pd.DataFrame({"channel_title": ["Real"]}), "UC1") == "Real"
+
+
+def test_upload_pace_comes_from_the_recent_uploads(trained, synthetic_df):
+    import numpy as np
+
+    from ytviews.competitors import RECENT_UPLOADS, _channel_metrics
+
+    p = Predictor.load(trained[0])
+    latest = synthetic_df.sort_values("fetched_at").drop_duplicates("video_id", keep="last")
+    channel = latest["channel_id"].value_counts().index[0]
+    old = latest[latest["channel_id"] == channel].nsmallest(1, "published_at").copy()
+    old["video_id"] = "ancient"
+    old["published_at"] = old["published_at"] - pd.Timedelta(days=3650)  # one upload, 10 years ago
+    both = pd.concat([latest, old])
+    rows = both[both["channel_id"] == channel].sort_values("published_at").tail(RECENT_UPLOADS)
+    weeks = (rows["published_at"].iloc[-1] - rows["published_at"].iloc[0]).total_seconds() / 604800
+    m = _channel_metrics(p, both, channel, both)
+    assert np.isclose(m["uploads per week"], (len(rows) - 1) / weeks)

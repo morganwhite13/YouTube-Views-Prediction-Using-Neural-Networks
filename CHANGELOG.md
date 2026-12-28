@@ -272,6 +272,14 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - `ytviews monitor` compares live error with a reference scored the same way (each test video
   once, at its newest snapshot), saved by `train` as `monitor_reference`; models saved
   before keep the old all-snapshot reference.
+- The retrain gate never promotes a candidate whose predictions are missing or not finite
+  (NaN compared as "not clearly worse", so a diverged retrain replaced a working model); the
+  comparison says it could not be scored. The paired bootstrap runs in chunks, so comparing
+  on a large database no longer needs gigabytes of memory.
+- `compare-channels`: "vs model" uses channel history as of each publish date; upload pace is
+  measured over the same recent uploads as the other metrics (old uploads made a weekly
+  channel look idle); share metrics need a 10-point gap to be a hint (one Short in 30 uploads
+  isn't a style); channels without a stored title are named by their id, not "nan".
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

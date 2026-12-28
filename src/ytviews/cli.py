@@ -1456,7 +1456,7 @@ def compare_channels_cmd(
 
     p = Predictor.load(model)
     try:
-        result = compare_channels(p, _load_training_frame(db, all_snapshots=False), channel_ids)
+        result = compare_channels(p, _load_training_frame(db, all_snapshots=True), channel_ids)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     text = to_markdown(result)

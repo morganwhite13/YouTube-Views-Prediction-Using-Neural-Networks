@@ -48,15 +48,22 @@ def _thumbnail_stats(paths: pd.Series) -> tuple[float, float]:
     return (float(np.median(bright)), float(np.median(sat))) if bright else (np.nan, np.nan)
 
 
-def _channel_metrics(predictor: Predictor, latest: pd.DataFrame, channel_id: str) -> dict:
+def _channel_metrics(
+    predictor: Predictor, latest: pd.DataFrame, channel_id: str, snapshots: pd.DataFrame
+) -> dict:
     rows = latest[latest["channel_id"] == channel_id].sort_values("published_at")
     if rows.empty:
         raise ValueError(f"no stored videos for channel {channel_id}; collect it first")
     recent = rows.tail(RECENT_UPLOADS)
     num = numeric_frame(recent.reset_index(drop=True))
-    span_weeks = (rows["published_at"].iloc[-1] - rows["published_at"].iloc[0]).days / 7
-    # scored with the channel's full history (as in training), then narrowed to recent uploads
-    vs_model = outliers(predictor, latest, channel_id)
+    # the pace of the same recent uploads the other metrics describe, not of the whole
+    # history (a few uploads from years ago would make a weekly channel look idle)
+    span_weeks = (
+        recent["published_at"].iloc[-1] - recent["published_at"].iloc[0]
+    ).total_seconds() / (7 * 86400)
+    # scored with history as of each publish date (every snapshot, as in training), each
+    # video once, then narrowed to recent uploads
+    vs_model = outliers(predictor, snapshots, channel_id, latest_only=True)
     vs_model = vs_model[vs_model["video_id"].isin(set(recent["video_id"]))]
     subs = current_subscribers(rows)  # today's count, not the estimate at the last upload
     published = recent["published_at"]
@@ -65,7 +72,7 @@ def _channel_metrics(predictor: Predictor, latest: pd.DataFrame, channel_id: str
     )
     return {
         "subscribers": subs,
-        "uploads per week": (len(rows) - 1) / span_weeks if span_weeks > 0 else np.nan,
+        "uploads per week": (len(recent) - 1) / span_weeks if span_weeks > 0 else np.nan,
         "median views": recent["views"].median(),
         "views per subscriber": recent["views"].median() / subs if subs and subs > 0 else np.nan,
         "vs model (median)": float(np.exp(np.log(vs_model["factor"]).median())),
@@ -80,8 +87,13 @@ def _channel_metrics(predictor: Predictor, latest: pd.DataFrame, channel_id: str
         "most common hour (UTC)": int(published.dt.hour.mode().iloc[0]),
         "thumbnail brightness": bright,
         "thumbnail saturation": sat,
-        "_name": str(rows["channel_title"].iloc[-1] or channel_id),
+        "_name": _channel_name(rows, channel_id),
     }
+
+
+def _channel_name(rows: pd.DataFrame, channel_id: str) -> str:
+    title = rows["channel_title"].iloc[-1] if "channel_title" in rows else None
+    return str(title) if isinstance(title, str) and title.strip() else channel_id  # NaN: the id
 
 
 PERCENT = {"beat the model's range", "Shorts share", "titles with a number",
@@ -125,8 +137,12 @@ def style_hints(raw: pd.DataFrame, mine: str, others: list[str]) -> list[str]:
         if pd.isna(ours) or theirs.empty:
             continue
         typical = float(theirs.median())
-        scale = max(abs(typical), abs(float(ours)), 1e-9)
-        if abs(typical - float(ours)) / scale >= 0.25:  # a clear difference, not noise
+        gap = abs(typical - float(ours))
+        if metric in PERCENT:  # shares: one Short in 30 uploads (3% vs 0%) is not a style
+            clear = gap >= 0.10
+        else:
+            clear = gap / max(abs(typical), abs(float(ours)), 1e-9) >= 0.25
+        if clear:  # a clear difference, not noise
             direction = "more" if typical > ours else "less"
             hints.append(
                 f"Channels beating the model more than {mine} ({', '.join(leaders)}) have "
@@ -140,7 +156,8 @@ def compare_channels(
     predictor: Predictor, df: pd.DataFrame, channel_ids: list[str]
 ) -> ChannelComparison:
     """Metrics for each channel (the first is "yours") and hints where the channels that beat
-    the model most differ from it. ``df``: one row per video (``load_dataset()``)."""
+    the model most differ from it. ``df``: every snapshot (``load_dataset(all_snapshots=True)``),
+    so each video's channel history is as of its publish date; one row per video also works."""
     if predictor.target != "views":
         raise ValueError(f"this needs a views model; this model predicts {predictor.target}")
     if len(channel_ids) < 2:
@@ -148,7 +165,7 @@ def compare_channels(
     if len(set(channel_ids)) < len(channel_ids):
         raise ValueError("each channel may be listed once")
     latest = df.sort_values("fetched_at").drop_duplicates("video_id", keep="last")
-    metrics = {cid: _channel_metrics(predictor, latest, cid) for cid in channel_ids}
+    metrics = {cid: _channel_metrics(predictor, latest, cid, df) for cid in channel_ids}
     names = [metrics[c].pop("_name") for c in channel_ids]
     # Columns are keyed by name: channels sharing a display name get their id added.
     names = [f"{n} ({c})" if names.count(n) > 1 else n

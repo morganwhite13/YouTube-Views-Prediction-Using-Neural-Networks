@@ -69,3 +69,35 @@ def test_compare_models_cli(trained, synthetic_db, tmp_path):
     )  # fmt: skip
     assert r.exit_code == 0, r.output
     assert "Verdict: no significant difference" in r.output and "may have trained" in r.output
+
+
+def test_a_candidate_with_nan_predictions_is_never_promoted():
+    from ytviews.compare import MIN_VIDEOS, paired_comparison, should_promote
+
+    rng = np.random.default_rng(0)
+    y = rng.normal(10, 1, 300)
+    broken = np.full_like(y, np.nan)  # training diverged
+    result = paired_comparison(y, y + 0.1, broken)
+    assert result.n >= MIN_VIDEOS
+    assert not should_promote(result) and "could not be scored" in result.verdict
+
+
+def test_the_bootstrap_does_not_build_one_huge_matrix(monkeypatch):
+    from ytviews import compare
+
+    shapes = []
+    make = np.random.default_rng
+
+    class Spy:
+        def __init__(self, seed):
+            self.rng = make(seed)
+
+        def integers(self, low, high=None, size=None):
+            shapes.append(size)
+            return self.rng.integers(low, high, size=size)
+
+    monkeypatch.setattr(compare.np.random, "default_rng", Spy)
+    y = np.zeros(5_000)
+    c = compare.paired_comparison(y, y + 0.1, y + 0.2, n_boot=2000)
+    assert np.isclose(c.ci_low, 0.1) and np.isclose(c.ci_high, 0.1)
+    assert max(s[0] * s[1] for s in shapes) <= 2_000_000  # chunks, not 2000 x 5000 at once

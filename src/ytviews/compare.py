@@ -43,6 +43,8 @@ class Comparison:
 
     @property
     def verdict(self) -> str:
+        if self.n and not (np.isfinite(self.mae_a) and np.isfinite(self.mae_b)):
+            return "could not be scored (some predictions are missing or not finite)"
         if self.n < MIN_VIDEOS:
             return f"too few shared videos ({self.n}) to tell them apart"
         if self.ci_high < 0:
@@ -75,7 +77,10 @@ def paired_comparison(
         return Comparison(name_a, name_b, 0, np.nan, np.nan, np.nan, np.nan)
     d = err_b - err_a
     rng = np.random.default_rng(seed)
-    boot = d[rng.integers(0, n, size=(n_boot, n))].mean(axis=1)
+    # in chunks: all n_boot resamples at once is n_boot x n x 8 bytes, twice (1.6 GB at 50k)
+    chunk = max(1, min(n_boot, 2_000_000 // n))
+    boot = np.concatenate([d[rng.integers(0, n, size=(min(chunk, n_boot - i), n))].mean(axis=1)
+                           for i in range(0, n_boot, chunk)])  # fmt: skip
     low, high = np.quantile(boot, [0.025, 0.975])
     return Comparison(
         name_a, name_b, n, float(err_a.mean()), float(err_b.mean()), float(low), float(high)
@@ -156,5 +161,11 @@ def gate_candidate(current: Predictor, candidate_dir: str | Path, df: pd.DataFra
 
 
 def should_promote(result: Comparison) -> bool:
-    """Replace the current model unless the candidate is clearly worse on shared videos."""
+    """Replace the current model unless the candidate is clearly worse on shared videos.
+
+    A candidate whose error can't be measured (NaN predictions, e.g. training diverged) is
+    never promoted: NaN compares False, which would otherwise read as "not clearly worse".
+    """
+    if result.n and not (np.isfinite(result.mae_b) and np.isfinite(result.ci_low)):
+        return False
     return not (result.n >= MIN_VIDEOS and result.ci_low > 0)
