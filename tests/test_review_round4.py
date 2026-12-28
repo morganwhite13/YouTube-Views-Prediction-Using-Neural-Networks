@@ -31,6 +31,7 @@ def test_drafts_written_in_a_windows_encoding_still_load(tmp_path, monkeypatch):
     import locale
 
     monkeypatch.setattr(locale, "getpreferredencoding", lambda do_setlocale=True: "cp1252")
+    monkeypatch.setattr(locale, "getencoding", lambda: "cp1252", raising=False)  # 3.11+
     path = tmp_path / "drafts.json"
     path.write_bytes('{"Café vlog": {"title": "x"}}'.encode("cp1252"))  # older ytviews on Windows
     assert list(load_drafts(path)) == ["Café vlog"]

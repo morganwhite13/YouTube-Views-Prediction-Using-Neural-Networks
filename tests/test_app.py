@@ -77,7 +77,10 @@ def test_view_counts_with_thousands_separators_are_one_number_each():
     from ytviews.drafts import parse_view_counts
 
     assert parse_view_counts("12,345\n48,900\n7,210") == ([12345.0, 48900.0, 7210.0], [])
-    assert parse_view_counts("100,200, 300") == ([100.0, 200.0, 300.0], [])  # a plain list
+    assert parse_view_counts("10,20,30") == ([10.0, 20.0, 30.0], [])  # a plain list
+    # a comma then a space separates the list, so "100,200," is one number written with a
+    # separator, as in "12,345, 6,789"
+    assert parse_view_counts("100,200, 300") == ([100200.0, 300.0], [])
     assert parse_view_counts("1,234,567 nan -5 inf abc") == (
         [1234567.0],
         ["nan", "-5", "inf", "abc"],

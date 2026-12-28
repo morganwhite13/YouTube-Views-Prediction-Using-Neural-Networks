@@ -201,6 +201,12 @@ def run_experiment(
         df = df[df[target].notna()].reset_index(drop=True)  # hidden like/comment counts
         log(f"Target '{target}': {len(df)} of {before} rows have it")
     tr_idx, te_idx = split_frame(df, split, test_size, seed=config.seed)
+    if len(te_idx) == 0 or len(tr_idx) == 0:
+        raise ValueError(
+            f"The '{split}' split left no {'test' if len(te_idx) == 0 else 'training'} rows "
+            f"({df['channel_id'].nunique()} channel(s), {df['video_id'].nunique()} videos); "
+            "collect more data or choose another --split"
+        )
     train, test = df.iloc[tr_idx].reset_index(drop=True), df.iloc[te_idx].reset_index(drop=True)
     log(f"Split '{split}': {len(train)} train rows / {len(test)} test rows")
 

@@ -30,10 +30,22 @@ def split_frame(
     if strategy == "time":
         published = df.groupby("video_id")["published_at"].transform("min")
         cutoff = published.quantile(1 - test_size)
-        test = (published > cutoff).to_numpy()
+        test = (published > cutoff).to_numpy().copy()
+        tied = (published == cutoff).to_numpy()
+        tied_videos = pd.unique(df["video_id"][tied])
+        if len(tied_videos) > 1:  # many videos at the cutoff time (e.g. dates without times):
+            # split them by id to reach the test share, instead of all going to training
+            target = round(test_size * len(df))
+            ids = df["video_id"].to_numpy()
+            for vid in sorted(tied_videos, key=str, reverse=True):
+                if test.sum() >= target:
+                    break
+                test |= ids == vid
         return np.flatnonzero(~test), np.flatnonzero(test)
     if strategy in ("channel", "random"):
         groups = df["channel_id"] if strategy == "channel" else df["video_id"]
+        if groups.nunique() < 2:  # nothing to hold out; callers fall back on an empty side
+            return np.arange(len(df)), np.array([], dtype=int)
         splitter = GroupShuffleSplit(n_splits=1, test_size=test_size, random_state=seed)
         tr, te = next(splitter.split(df, groups=groups))
         return np.asarray(tr), np.asarray(te)

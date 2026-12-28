@@ -337,6 +337,17 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   a forecast only hours ahead ramped in from the views just seen. On the corrected synthetic
   data the horizon-decay form was worse (log error 0.146 vs 0.141); models saved with it keep
   working.
+- Saved drafts: a file with a byte-order mark (Windows Notepad) is read instead of being moved
+  aside as corrupt; a UTF-8 file with one damaged byte is no longer read as the Windows code
+  page (which garbled every accent for good on the next save); files from older ytviews on
+  Windows still load on Python 3.15's UTF-8 mode; two long titles that share their first 80
+  characters get separate drafts; a save retries briefly when Windows has the file open.
+- Typed view counts: `12,345, 6,789` is two numbers (a comma and a space separate the list)
+  and Indian grouping (`1,00,000`) is one; both used to be split at every comma.
+- Splits: a time split where many videos share the cutoff date (dates without times) splits
+  them by id instead of leaving no test set; a channel split of a single channel no longer
+  crashes, so the inner blend split falls back to the network alone, and `train` and `tune`
+  say plainly when there is too little data to split.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

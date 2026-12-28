@@ -15,6 +15,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -47,12 +48,24 @@ def _decode(raw: bytes) -> str:
     the next save would make permanent.
     """
     try:
-        return raw.decode("utf-8")
+        return raw.decode("utf-8-sig")  # -sig: Notepad's byte-order mark is not part of the JSON
     except UnicodeDecodeError:
-        encoding = locale.getpreferredencoding(False)
+        # a file with any valid UTF-8 multi-byte character is UTF-8 with a damaged byte, not an
+        # old locale-encoded file: cp1252 would decode it all and the next save keep it garbled
+        if _UTF8_MULTIBYTE.search(raw):
+            raise
+        # the ANSI code page even in UTF-8 mode (the default from Python 3.15), where
+        # getpreferredencoding says utf-8
+        getencoding = getattr(locale, "getencoding", None)
+        encoding = getencoding() if getencoding else locale.getpreferredencoding(False)
         if encoding.lower().replace("-", "") == "utf8":
             raise
         return raw.decode(encoding)
+
+
+_UTF8_MULTIBYTE = re.compile(
+    rb"[\xc2-\xdf][\x80-\xbf]|[\xe0-\xef][\x80-\xbf]{2}|[\xf0-\xf4][\x80-\xbf]{3}"
+)
 
 
 def _read(path: Path, quarantine: bool = False) -> dict[str, dict[str, Any]]:
@@ -89,9 +102,19 @@ def save_draft(
     """
     path = path or drafts_path()
     name = " ".join(str(name).split()) or " ".join(str(fields.get("title") or "Untitled").split())
-    name = name[: MAX_NAME - len(suffix)] + suffix
+    room = MAX_NAME - len(suffix)
+    cut = len(name) > room
+    stem = name[:room].rstrip()
+    name = stem + suffix
     with _LOCK:
         drafts = _read(path, quarantine=True)
+        # two long titles sharing their first MAX_NAME characters: number the second rather
+        # than overwrite the first (re-saving the same title still overwrites its draft)
+        n = 2
+        while cut and name in drafts and drafts[name].get("title") != fields.get("title"):
+            tag = f" ({n})"
+            name = stem[: room - len(tag)].rstrip() + tag + suffix
+            n += 1
         drafts[name] = {**fields, "saved_at": datetime.now(timezone.utc).isoformat()}
         _write(path, dict(list(_newest_first(drafts).items())[:MAX_DRAFTS]))
     return name
@@ -118,7 +141,14 @@ def _write(path: Path, drafts: dict[str, dict[str, Any]]) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(drafts, f, indent=2, ensure_ascii=False)
-        os.replace(tmp, path)  # never leave a half-written file
+        for attempt in range(5):  # never leave a half-written file
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:  # Windows: another session is reading the file right now
+                if attempt == 4:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
@@ -150,7 +180,8 @@ def range_sentence(
     return text
 
 
-_THOUSANDS = re.compile(r"^\d{1,3}(,\d{3})+(\.\d+)?$")
+# 12,345 and Indian grouping (1,00,000 = one lakh), each with an optional decimal part
+_THOUSANDS = re.compile(r"^(\d{1,3}(,\d{3})+|\d{1,2}(,\d{2})*,\d{3})(\.\d+)?$")
 
 
 def parse_view_counts(text: str) -> tuple[list[float], list[str]]:
@@ -161,6 +192,7 @@ def parse_view_counts(text: str) -> tuple[list[float], list[str]]:
     """
     values, ignored = [], []
     for token in text.split():  # lines and spaces
+        token = token.strip(",")  # "12,345, 6,789": the separator belongs to the list
         parts = [token] if _THOUSANDS.match(token) else token.split(",")
         for part in filter(None, (p.strip() for p in parts)):
             try:

@@ -65,6 +65,8 @@ def tune(
     outer_train, _ = split_frame(df, split, test_size=test_size, seed=base.seed)
     train = df.iloc[outer_train].reset_index(drop=True)
     itr, iva = split_frame(train, split, test_size=0.2, seed=base.seed)
+    if len(iva) == 0 or len(itr) == 0:
+        raise ValueError(f"Too little data for a '{split}' inner validation split to tune on")
     inner, val = train.iloc[itr].reset_index(drop=True), train.iloc[iva].reset_index(drop=True)
     log(f"Tuning on {len(inner)} rows, scoring on {len(val)} inner-validation rows")
 
