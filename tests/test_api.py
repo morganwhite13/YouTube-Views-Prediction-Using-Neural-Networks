@@ -354,3 +354,84 @@ def test_a_model_that_changes_during_its_load_is_not_kept(
     # the files that landed during the load are new files: seen, then loaded once settled
     assert client.post("/predict", json=VIDEO).json()["prediction"]["median"] == first
     assert client.post("/predict", json=VIDEO).json()["prediction"]["median"] != first
+
+
+def _image_b64(fmt, **save):
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 36), (200, 40, 40)).save(buf, format=fmt, **save)
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+def test_only_jpeg_png_and_webp_thumbnails_are_accepted(client):
+    for fmt in ("JPEG", "PNG", "WEBP"):
+        r = client.post("/predict", json=VIDEO | {"thumbnail_base64": _image_b64(fmt)})
+        assert r.status_code == 200, (fmt, r.text)
+    for fmt in ("TIFF", "BMP"):  # Pillow opens these (and EPS, PSD...); the API mustn't
+        r = client.post("/predict", json=VIDEO | {"thumbnail_base64": _image_b64(fmt)})
+        assert r.status_code == 422 and "JPEG, PNG or WebP" in r.text
+
+
+def test_a_truncated_jpeg_is_422_everywhere(client):
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    noise = np.random.default_rng(0).integers(0, 255, (360, 640, 3), dtype=np.uint8)
+    buf = io.BytesIO()
+    Image.fromarray(noise).save(buf, format="JPEG", quality=95)
+    raw = buf.getvalue()
+    cut = base64.b64encode(raw[: len(raw) // 2]).decode()  # the header parses; the pixels don't
+    for path in ("/predict", "/thumbnail-tips"):
+        r = client.post(path, json=VIDEO | {"thumbnail_base64": cut})
+        assert r.status_code == 422, (path, r.status_code, r.text)
+
+
+def test_a_non_ascii_api_key_is_401_not_500(trained):
+    model, _ = trained
+    c = TestClient(create_app(model, api_key="s3cret"))
+    assert c.get("/model", headers={"X-API-Key": b"caf\xe9"}).status_code == 401  # raw bytes
+    accented = TestClient(create_app(model, api_key="s3cr\xe9t"))  # a non-ASCII configured key
+    assert accented.get("/model", headers={"X-API-Key": b"wrong"}).status_code == 401
+
+
+def test_unavailable_responses_are_fresh_each_time(tmp_path):
+    c = TestClient(create_app(tmp_path))
+    first = c.post("/predict", json=VIDEO)
+    second = c.post("/predict", json=VIDEO)
+    assert first.status_code == second.status_code == 503
+    assert first.json() == second.json()
+
+
+def test_a_model_without_its_onnx_export_says_so(trained, tmp_path, monkeypatch):
+    import shutil
+
+    model = tmp_path / "model"
+    shutil.copytree(trained[0], model)
+    monkeypatch.setenv("YTVIEWS_BACKEND", "onnx")
+    r = TestClient(create_app(model)).get("/model")
+    assert r.status_code == 503 and "export-onnx" in r.json()["detail"]
+    assert str(tmp_path) not in r.text  # no server paths
+
+
+def test_a_model_from_an_incompatible_ytviews_is_503_with_a_reason(trained, tmp_path):
+    import shutil
+
+    model = tmp_path / "model"
+    shutil.copytree(trained[0], model)
+    (model / "features.joblib").write_bytes(b"saved by a ytviews whose classes changed")
+    r = TestClient(create_app(model)).get("/model")
+    assert r.status_code == 503 and "older ytviews" in r.json()["detail"]
+
+
+def test_all_zero_predictions_still_give_valid_json():
+    import pandas as pd
+
+    from ytviews.api import _records
+
+    df = pd.DataFrame({"median": [0.0, 0.0]}).assign(vs_best=lambda d: d["median"] / 0.0)
+    assert _records(df) == [{"median": 0.0, "vs_best": None}] * 2

@@ -215,6 +215,12 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - README (and the docs home page): a Troubleshooting section mapping the messages users see
   (outdated or unloadable model, quota, unknown Shorts, a kept-aside drafts file, no Claude key)
   to what they mean and what to do.
+- HTTP API hardening: uploaded thumbnails must be JPEG, PNG or WebP (Pillow also opens EPS,
+  which it decodes with Ghostscript where installed) and are fully decoded on arrival, so a
+  truncated one is a 422 rather than a 500 or a silently ignored thumbnail; a non-ASCII API key
+  is a 401, not a 500; a model from an incompatible ytviews, or one served with ONNX before
+  `export-onnx`, gets a 503 that says what to do; responses never fail on a NaN ratio; repeated
+  503s no longer keep earlier requests' data alive in memory.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

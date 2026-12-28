@@ -240,7 +240,8 @@ Before exposing the API beyond your own machine (the Docker image listens on all
 * set `YTVIEWS_API_DOCS=0` to hide the interactive docs and schema (`/docs`, `/openapi.json`),
   which stay public even with an API key.
 
-Inputs are size-limited, and uploaded thumbnails must be real images of at most 2 MB. Thumbnails are
+Inputs are size-limited, and uploaded thumbnails must be complete JPEG, PNG or WebP images of
+at most 2 MB and 4096x4096 (other formats Pillow can read, such as EPS or TIFF, are refused). Thumbnails are
 sent as `thumbnail_base64`.
 
 **Serving without PyTorch (ONNX).** `ytviews export-onnx -m models/latest` writes the network

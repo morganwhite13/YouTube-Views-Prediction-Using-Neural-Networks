@@ -44,7 +44,13 @@ from pydantic import BaseModel, Field, field_validator
 
 from . import __version__
 from .features import OutdatedModelError
-from .predictor import Predictor, VideoInput, model_files_age, model_stamp
+from .predictor import (
+    Predictor,
+    VideoInput,
+    is_incompatible_save,
+    model_files_age,
+    model_stamp,
+)
 
 log = logging.getLogger(__name__)
 
@@ -56,6 +62,7 @@ MAX_THUMBNAIL_BYTES = 2_000_000
 # A small, highly compressible PNG can declare an enormous image that is only decoded
 # later; YouTube thumbnails are at most 1280x720, so anything far beyond that is refused.
 MAX_THUMBNAIL_PIXELS = 4096 * 4096
+ALLOWED_FORMATS = ("JPEG", "PNG", "WEBP")
 
 
 class Video(BaseModel):
@@ -141,17 +148,31 @@ def _decode_image(b64: str) -> bytes:
         raise HTTPException(422, "thumbnail_base64 is not valid base64") from exc
     if len(data) > MAX_THUMBNAIL_BYTES:
         raise HTTPException(413, "thumbnail is larger than 2 MB")
-    try:
-        from PIL import Image
+    from PIL import Image
 
-        with Image.open(io.BytesIO(data)) as img:
-            width, height = img.size  # read from the header, nothing decoded yet
-            img.verify()
+    try:
+        # Only the documented formats: Pillow would otherwise also open EPS (decoded by
+        # Ghostscript, if installed), PSD, TIFF and others, and they'd be decoded again later.
+        img = Image.open(io.BytesIO(data), formats=ALLOWED_FORMATS)
     except Exception as exc:  # noqa: BLE001 - any decoder error means "not an image"
-        raise HTTPException(422, "thumbnail_base64 is not a readable image") from exc
-    if width * height > MAX_THUMBNAIL_PIXELS:
-        raise HTTPException(413, f"thumbnail is {width}x{height}; at most 4096x4096 is accepted")
-    return data
+        raise HTTPException(
+            422, "thumbnail_base64 is not a readable JPEG, PNG or WebP image"
+        ) from exc
+    with img:
+        width, height = img.size  # from the header: checked before anything is decoded
+        if width * height > MAX_THUMBNAIL_PIXELS:
+            raise HTTPException(
+                413, f"thumbnail is {width}x{height}; at most 4096x4096 is accepted"
+            )
+        try:
+            # Decode it all now (verify() checks almost nothing in a JPEG, so a truncated one
+            # used to fail later) and pass on a clean PNG of the same pixels.
+            rgb = img.convert("RGB")
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(422, "thumbnail_base64 is not a readable image") from exc
+    out = io.BytesIO()
+    rgb.save(out, format="PNG")
+    return out.getvalue()
 
 
 @contextmanager
@@ -186,7 +207,14 @@ def _check_timezone(name: str) -> None:
 
 
 def _records(df) -> list[dict]:
-    return df.to_dict(orient="records")
+    """Rows as dicts, with NaN and infinity as null: JSON has neither (a ratio of two zero
+    predictions, say, would otherwise turn the whole response into a 500)."""
+    import math
+
+    return [
+        {k: (None if isinstance(v, float) and not math.isfinite(v) else v) for k, v in row.items()}
+        for row in df.to_dict(orient="records")
+    ]
 
 
 def create_app(
@@ -210,7 +238,7 @@ def create_app(
     header = APIKeyHeader(name="X-API-Key", auto_error=False)
 
     def require_key(given: str | None = Security(header)) -> None:
-        if api_key and not (given and hmac.compare_digest(given, api_key)):
+        if api_key and not (given and hmac.compare_digest(given.encode(), api_key.encode())):
             raise HTTPException(401, "missing or wrong X-API-Key header")
 
     api = FastAPI(
@@ -234,16 +262,17 @@ def create_app(
     state: dict[str, Any] = {}
     lock = threading.Lock()
 
-    def no_model(exc: Exception) -> HTTPException:
+    def no_model(exc: Exception) -> str:
+        """The 503 message (the exception names server paths; those aren't sent)."""
         if isinstance(exc, FileNotFoundError):
-            # the exception names the model path on the server; don't send that
-            return HTTPException(
-                503, "No trained model is available; train one with `ytviews train`."
-            )
-        return HTTPException(
-            503,
+            if (Path(model_path) / "meta.json").exists():  # trained, but a file this needs is not
+                return ("The model is incomplete for this server: if it serves with ONNX "
+                        "(YTVIEWS_BACKEND=onnx), run `ytviews export-onnx` on it first; "
+                        "otherwise retrain it with `ytviews train`.")  # fmt: skip
+            return "No trained model is available; train one with `ytviews train`."
+        return (
             "The model was trained by an older ytviews version with different features; "
-            "retrain it with `ytviews train` or `ytviews update`.",
+            "retrain it with `ytviews train` or `ytviews update`."
         )
 
     def unchanged(stamp: str) -> bool:
@@ -256,8 +285,11 @@ def create_app(
         and if they don't load."""
         stamp = model_stamp(model_path)
         cached = state.get("p")
-        if cached is None and (state.get("unavailable") or (None,))[0] == stamp:
-            raise state["unavailable"][1]  # missing or outdated, and unchanged since: no reload
+        unavailable = state.get("unavailable")  # read once: another thread may clear it
+        if cached is None and unavailable and unavailable[0] == stamp:
+            # missing or outdated, and unchanged since: no reload. A new exception each time:
+            # re-raising one object would chain every request's frames onto its traceback.
+            raise HTTPException(503, unavailable[1])
         if cached is not None:
             if unchanged(stamp):
                 return cached
@@ -296,9 +328,11 @@ def create_app(
                     raise OutdatedModelError("model uses an older feature set")
             except Exception as exc:  # noqa: BLE001
                 if cached is None:
-                    if isinstance(exc, FileNotFoundError | OutdatedModelError):
+                    if isinstance(exc, FileNotFoundError | OutdatedModelError) or (
+                        is_incompatible_save(exc)  # saved by a ytviews whose classes changed
+                    ):
                         state["unavailable"] = (stamp, no_model(exc))
-                        raise state["unavailable"][1] from exc
+                        raise HTTPException(503, state["unavailable"][1]) from exc
                     raise
                 if state.get("failed") != stamp:
                     log.warning("Model files changed but didn't load (%s); still serving the "
