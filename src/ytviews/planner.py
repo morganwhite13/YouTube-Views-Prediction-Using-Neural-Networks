@@ -121,6 +121,9 @@ def make_plan(
     use_llm: bool = False,
     client: Any = None,
 ) -> Plan:
+    # the draft's gap since the last upload, kept for every version: a different publish time
+    # then changes only the hour and day, and the uplift credits it to "publish time"
+    video = video.with_fixed_gap()
     draft_pred = predictor.predict(video)[0]
     explanation = predictor.explain(video)
 
@@ -328,11 +331,10 @@ def schedule(
     start = start or datetime.now(timezone.utc)
     grids = []
     for video in videos:
-        parts = []
-        for w in range(weeks):
-            s = start + pd.Timedelta(days=7 * w)
-            parts.append(predictor.publish_times(video, timezone_name, start=s))
-        grid = pd.concat(parts).sort_values("published_at").reset_index(drop=True)
+        # one call over local calendar days: stepping weeks in absolute time could land a
+        # week on the wrong local date across a daylight-saving change
+        grid = predictor.publish_times(video, timezone_name, start=start, days=7 * weeks)
+        grid = grid.sort_values("published_at").reset_index(drop=True)
         dates = grid["published_at"].map(lambda t: t.date())  # local calendar day of each slot
         grid["day"] = [(d - dates.iloc[0]).days for d in dates]
         grids.append(grid[grid["day"] < n_days])
@@ -395,10 +397,8 @@ def calendar(
     weeks = -(-n_days // 7)
     slots = []  # slots[i][d] = (published_at, weekday, hour)
     for video in videos:
-        parts = [predictor.publish_times(video, timezone_name,
-                                         start=now + pd.Timedelta(days=7 * w))
-                 for w in range(weeks)]  # fmt: skip
-        grid = pd.concat(parts).sort_values("published_at").reset_index(drop=True)
+        grid = predictor.publish_times(video, timezone_name, start=now, days=7 * weeks)
+        grid = grid.sort_values("published_at").reset_index(drop=True)
         dates = grid["published_at"].map(lambda t: t.date())
         grid["day"] = [(d - dates.iloc[0]).days for d in dates]
         grid = grid[grid["day"] < n_days]

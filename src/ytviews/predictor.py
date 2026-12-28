@@ -200,6 +200,22 @@ class VideoInput:
         row["gap_days"] = self._gap_days(published, now)
         return row
 
+    def with_fixed_gap(self, at: datetime | None = None) -> VideoInput:
+        """This video with the gap since the channel's last upload fixed at its value for a
+        publish time of ``at`` (default: ``published_at``, else now).
+
+        Comparing publish slots should compare the slots (hour, weekday): left free, the gap
+        grows with every hour of waiting, and a later slot would win or lose on that alone.
+        """
+        if self.days_since_last_upload is not None or not self.recent_video_age_days:
+            return self
+        now = datetime.now(timezone.utc)
+        when = at or self.published_at or now
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        gap = self._gap_days(when, now)
+        return self if np.isnan(gap) else replace(self, days_since_last_upload=gap)
+
     def _gap_days(self, published: datetime, now: datetime | None = None) -> float:
         if self.days_since_last_upload is not None:
             return max(float(self.days_since_last_upload), 0.0)
@@ -360,9 +376,18 @@ class Predictor:
         return track(self, video, observed_views, observed_age_days, days)
 
     def publish_times(
-        self, video: VideoInput, timezone_name: str = "UTC", start: datetime | None = None
+        self,
+        video: VideoInput,
+        timezone_name: str = "UTC",
+        start: datetime | None = None,
+        days: int = 7,
     ) -> pd.DataFrame:
-        """Predicted views for every weekday x hour slot in the coming week (local time)."""
+        """Predicted views for every hour of the ``days`` local days after ``start``'s.
+
+        Days are counted on the local calendar, so a daylight-saving change inside the range
+        never skips or repeats a day. The gap since the channel's last upload is held at its
+        value for the first slot, so slots differ only in their hour and day.
+        """
         from zoneinfo import ZoneInfo
 
         tz = ZoneInfo(timezone_name)
@@ -373,11 +398,12 @@ class Predictor:
         # a repeated hour is evaluated once, at its first occurrence.
         midnight = day0.replace(tzinfo=None)
         slots = []
-        for k in range(7 * 24):
+        for k in range(days * 24):
             wall = midnight + timedelta(days=k // 24, hours=k % 24)
             local = wall.replace(tzinfo=tz)
             if local.astimezone(timezone.utc).astimezone(tz).replace(tzinfo=None) == wall:
                 slots.append(local)
+        video = video.with_fixed_gap(slots[0])
         preds = self.predict([replace(video, published_at=t) for t in slots])
         out = pd.DataFrame(
             {

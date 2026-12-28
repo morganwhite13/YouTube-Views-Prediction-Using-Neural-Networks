@@ -256,6 +256,13 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   report's live uploads count earlier uploads as they were when the video went up, and no
   longer drop them when the database is old. The nowcast's refit intercept uses the mean, as
   the fit does, so the stored range stays centred.
+- Publish times: `when`, `plan` and the reports compare slots by hour and day only. The gap
+  since the channel's last upload is held at its first-slot value (it used to grow by up to
+  a week across the grid, so a later slot could win on the gap alone), and `plan` keeps the
+  draft's gap for every version, so a new publish time is credited to "publish time" in the
+  uplift breakdown. Multi-week `schedule` and `calendar` grids are built over local calendar
+  days, so a daylight-saving change can no longer skip a day (which could crash the
+  assignment). `Predictor.publish_times` takes `days=`.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

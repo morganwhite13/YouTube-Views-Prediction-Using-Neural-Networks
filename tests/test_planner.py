@@ -514,3 +514,58 @@ def test_update_explains_a_missing_package_instead_of_retraining(trained, synthe
     text = " ".join(plain.replace("│", " ").split())  # and the error box wraps lines
     assert "Install the missing package (lightgbm)" in text and "Traceback" not in text
     assert (model / "model.pt").read_bytes() == before  # untouched
+
+
+def test_a_two_week_schedule_across_spring_forward_keeps_every_day(trained):
+    from datetime import datetime, timezone
+
+    from ytviews.planner import schedule
+    from ytviews.predictor import Predictor, VideoInput
+
+    p = Predictor.load(trained[0])
+    videos = [VideoInput(title=f"Video {i}", subscribers=50_000) for i in range(8)]
+    # 23:30 in New York on 7 March 2027; clocks go forward a week later, on 14 March
+    start = datetime(2027, 3, 8, 4, 30, tzinfo=timezone.utc)
+    plan = schedule(p, videos, timezone_name="America/New_York", days=8, start=start)
+    days = sorted(
+        pd.Timestamp(t).tz_convert("America/New_York").date() for t in plan["published_at"]
+    )
+    assert len(days) == 8 and len(set(days)) == 8  # one per day; 15 March is not skipped
+
+
+def test_publish_slots_differ_only_in_hour_and_day_not_in_the_gap(trained):
+    from ytviews.predictor import Predictor, VideoInput
+
+    p = Predictor.load(trained[0])
+    v = VideoInput(title="t", subscribers=50_000, recent_video_views=[1e4, 2e4],
+                   recent_video_age_days=[1.0, 8.0])  # fmt: skip
+    rows = []
+    real = p.predict
+
+    def spy(videos):
+        rows.extend(x.to_row()["gap_days"] for x in videos)
+        return real(videos)
+
+    p.predict = spy
+    p.publish_times(v, "UTC")
+    assert max(rows) - min(rows) < 1e-9  # one gap for every slot, not 1 to 8 days
+
+
+def test_plan_credits_a_new_publish_time_to_publish_time(trained):
+    from datetime import datetime, timedelta, timezone
+
+    from ytviews.planner import make_plan
+    from ytviews.predictor import Predictor, VideoInput
+
+    p = Predictor.load(trained[0])
+    v = VideoInput(title="I built a castle", subscribers=50_000, recent_video_views=[1e4, 2e4],
+                   recent_video_age_days=[2.0, 9.0],
+                   published_at=datetime.now(timezone.utc) + timedelta(hours=1))  # fmt: skip
+    plan = make_plan(p, v)
+    # the gap is the draft's (2 days + the hour until it goes up), whichever slot wins
+    assert abs(plan.draft.days_since_last_upload - (2.0 + 1 / 24)) < 1e-3
+    assert plan.best.days_since_last_upload == plan.draft.days_since_last_upload
+    if plan.uplift_explanation is not None:
+        effects = plan.uplift_explanation.effects.set_index("group")["log_effect"]
+        history = effects.get("channel history", 0.0)
+        assert abs(history) < 1e-9  # no share of a publish-time change lands on the gap
