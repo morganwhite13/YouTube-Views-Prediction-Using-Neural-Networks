@@ -16,6 +16,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from .evaluate import NN_ONLY_NAME
 from .evaluate import OURS_NAME as NEURAL
 
 CSS = """
@@ -121,7 +122,7 @@ def scatter_svg(
     lo = np.log10(preds["pred_low"].clip(lower=1).to_numpy())
     hi = np.log10(preds["pred_high"].clip(lower=1).to_numpy())
     k0 = math.floor(min(a.min(), lo.min()))
-    k1 = math.ceil(max(a.max(), hi.max()))
+    k1 = max(math.ceil(max(a.max(), hi.max())), k0 + 1)  # one decade at least (all values 1)
     w, h, left, bottom, top, right = 640, 440, 52, 40, 12, 12
 
     def sx(v):
@@ -191,19 +192,27 @@ def _metrics_table(metrics: dict[str, dict[str, float]]) -> str:
     return "".join(out)
 
 
-def _segments(segments: dict) -> str:
+def _band(meta: dict[str, Any]) -> tuple[list[float], str, float]:
+    """The model's quantiles, its range label ("p10–p90") and that range's target coverage."""
+    qs = sorted(float(q) for q in meta.get("train_config", {}).get("quantiles", [0.1, 0.5, 0.9]))
+    return qs, f"p{round(qs[0] * 100)}–p{round(qs[-1] * 100)}", qs[-1] - qs[0]
+
+
+def _segments(segments: dict, target: float = 0.8) -> str:
     """Coverage of the predicted range by channel size and video age (training's test set)."""
     if not segments:
         return ""
     rows = []
     for dimension, groups in segments.items():
         for name, g in groups.items():
-            flag = " ⚠" if abs(g["coverage"] - 0.8) > max(0.1, 1 / max(g["n"], 1) ** 0.5) else ""
+            gap = abs(g["coverage"] - target)
+            flag = " ⚠" if gap > max(0.1, 1 / max(g["n"], 1) ** 0.5) else ""
             rows.append(f"<tr><td>{html.escape(dimension)}: {html.escape(name)}</td>"
                         f"<td>{g['n']}</td><td>{g['coverage']:.0%}{flag}</td></tr>")  # fmt: skip
     return (
         "<section><h2>Is the range right for every kind of video?</h2>"
-        "<p>How often the true count fell inside the predicted range (target 80%), by group. "
+        f"<p>How often the true count fell inside the predicted range (target {target:.0%}), "
+        "by group. "
         "Small groups are noisy; ⚠ marks a gap larger than that noise.</p>"
         '<div class="scroll"><table><thead><tr><th>Group</th><th>Videos</th>'
         "<th>Inside the range</th></tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>"
@@ -235,9 +244,12 @@ def render_html(
     ensemble = html.escape(str(meta["train_config"].get("ensemble", "?")))
     elapsed = html.escape(str(meta.get("elapsed_s", "?")))
     ours = meta["metrics"].get(NEURAL, {})
+    # the network alone (reported for a blend) is part of the shipped model, not a baseline
     best_baseline = min(
-        (m["mae_log"] for k, m in meta["metrics"].items() if k != NEURAL), default=None
+        (m["mae_log"] for k, m in meta["metrics"].items() if k not in (NEURAL, NN_ONLY_NAME)),
+        default=None,
     )
+    qs, band, cover = _band(meta)
     created = datetime.fromisoformat(meta["created_at"]).strftime("%d %B %Y")
     start, end = (html.escape(str(d)[:10]) for d in ds.get("published_range", ["?", "?"]))
 
@@ -252,7 +264,7 @@ def render_html(
     if ours and best_baseline is not None:
         diff = best_baseline - ours["mae_log"]
         verdict = (
-            f"The network's log-scale error is {abs(diff):.3f} "
+            f"The shipped model's log-scale error is {abs(diff):.3f} "
             f"{'lower' if diff >= 0 else 'higher'} than the best baseline."
         )
 
@@ -262,7 +274,7 @@ def render_html(
         cells = [
             (f"{ours['median_factor_error']:.2f}×", "typical error (median factor)"),
             (f"{ours['within_2x']:.0%}", "of videos predicted within 2×"),
-            (f"{cov:.0%}" if cov is not None else "–", "landed inside the p10–p90 range"),
+            (f"{cov:.0%}" if cov is not None else "–", f"landed inside the {band} range"),
             (f"{ours['spearman']:.2f}", f"rank correlation with actual {target}"),
         ]
         headline = '<div class="headline">' + "".join(
@@ -275,7 +287,7 @@ def render_html(
             "<section><h2>Predictions against reality</h2><figure>"
             + scatter_svg(preds, target=target)
             + "<figcaption>Each dot is a test-set video: its predicted median against the views "
-            "it actually had, on log scales. Vertical lines show the p10–p90 range; the dashed "
+            f"it actually had, on log scales. Vertical lines show the {band} range; the dashed "
             "diagonal is a perfect prediction.</figcaption></figure></section>"
         )
 
@@ -291,8 +303,12 @@ def render_html(
         if weight < 1
         else ""
     )
-    doctype = "<!doctype html>\n" if standalone else ""
-    return f"""{doctype}<title>ytviews Model Report</title>
+    # UTF-8 declared in the page: opened from disk or an email, a browser would otherwise
+    # guess (often windows-1252) and garble ×, – and 10³
+    doctype = '<!doctype html>\n<html lang="en">\n' if standalone else ""
+    q_text = ", ".join(f"p{round(q * 100)}" for q in qs[:-1]) + f" and p{round(qs[-1] * 100)}"
+    return f"""{doctype}<meta charset="utf-8">
+<title>ytviews Model Report</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 {FONTS}
@@ -321,7 +337,7 @@ def render_html(
     {_metrics_table(meta["metrics"])}
   </section>
   {scatter}
-  {_segments(meta.get("coverage_by_segment") or {})}
+  {_segments(meta.get("coverage_by_segment") or {}, cover)}
   <section>
     <h2>What the network relies on</h2>
     <p>How much the test error grows when one group of inputs is shuffled between videos.
@@ -336,9 +352,9 @@ def render_html(
       <li>Text encoder: <code>{html.escape(meta.get("text_encoder", "?"))}</code>; thumbnails:
       <code>{html.escape(str(meta.get("image_encoder", "none")))}</code>.</li>
       <li>Wide-and-deep network with one tower per input; the channel's context gates the
-      text, and a quantile head outputs p10, p50 and p90.</li>
+      text, and a quantile head outputs {q_text}.</li>
       <li>Ensemble of {ensemble} networks, early stopping,
-      and conformal calibration so the p10–p90 range covers about 80% of outcomes.</li>
+      and conformal calibration so the {band} range covers about {cover:.0%} of outcomes.</li>
       {blend_item}
       <li>No leakage: likes and comments are never inputs, the channel's history only uses
       earlier uploads, and every scaler and encoder is fitted on training videos only.</li>

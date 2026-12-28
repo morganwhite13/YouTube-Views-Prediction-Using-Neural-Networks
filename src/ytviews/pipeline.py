@@ -16,7 +16,13 @@ import pandas as pd
 
 from . import __version__
 from .baselines import default_baselines
-from .evaluate import OURS_NAME, permutation_importance, regression_metrics, split_frame
+from .evaluate import (
+    NN_ONLY_NAME,
+    OURS_NAME,
+    permutation_importance,
+    regression_metrics,
+    split_frame,
+)
 from .features import (
     FeatureBuilder,
     add_channel_history,
@@ -29,7 +35,6 @@ from .nowcast import fit_nowcast, recentre
 from .predictor import Predictor
 from .train import BlendedRegressor, NeuralRegressor, TrainConfig
 
-NN_ONLY_NAME = "neural net only"
 BLEND_WEIGHTS = np.round(np.linspace(0, 1, 11), 2)
 
 

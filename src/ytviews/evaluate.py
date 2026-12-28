@@ -12,6 +12,7 @@ from sklearn.model_selection import GroupShuffleSplit
 from .features import FEATURE_GROUPS, NUMERIC_FEATURES
 
 SPLITS = ("time", "channel", "random")
+NN_ONLY_NAME = "neural net only"  # the network alone, reported for blended models
 OURS_NAME = "ytviews (ours)"  # the shipped model: network, blended with LightGBM when available
 
 

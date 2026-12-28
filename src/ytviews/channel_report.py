@@ -341,7 +341,8 @@ def channel_report_html(
     )
     created = datetime.now(timezone.utc).strftime("%d %B %Y")
     subs_text = "hidden" if pd.isna(subs) else _fmt_views(subs)
-    return f"""<title>{html.escape(name)} Channel Report</title>
+    return f"""<meta charset="utf-8">
+<title>{html.escape(name)} Channel Report</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 {FONTS}
@@ -394,7 +395,8 @@ def write_channel_report(
 ) -> Path:
     out = Path(out)
     out.write_text(
-        "<!doctype html>\n" + channel_report_html(predictor, df, channel_id, **kwargs),
+        '<!doctype html>\n<html lang="en">\n'
+        + channel_report_html(predictor, df, channel_id, **kwargs),
         encoding="utf-8",
     )
     return out

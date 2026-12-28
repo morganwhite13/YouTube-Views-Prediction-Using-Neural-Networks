@@ -261,6 +261,8 @@ def plan_html(plan: Plan) -> str:
     )
     created = datetime.now(timezone.utc).strftime("%d %B %Y")
     return f"""<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
 <title>Video Plan</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">

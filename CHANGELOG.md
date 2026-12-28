@@ -298,6 +298,11 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   The app needs Streamlit 1.50 or newer (it uses chart `sort=` and `width="stretch"`).
 - `suggest --llm` also falls back quietly when the SDK's missing-key message names
   credentials rather than authentication.
+- HTML model report: the verdict compares a blended model with the best real baseline, not
+  with its own network (which read as "0.020 lower" when the gap was 0.300); the range label,
+  target coverage and ⚠ marks follow the model's quantiles instead of assuming p10–p90/80%;
+  the scatter plot no longer crashes when every value is in one decade. The model, channel
+  and plan pages declare UTF-8, so `×`, `–` and `10³` survive being opened from disk or email.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
