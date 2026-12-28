@@ -86,6 +86,9 @@ def _fit_gbm(df, features, seed, context_dropout=0.3, augmented_weight=0.3, targ
     return model.model_
 
 
+MIN_BLEND_ROWS = 10  # inner-split rows needed to choose a blend weight and calibrate it
+
+
 def _choose_blend_weight(train, split, features, config, log, context_dropout, target="views"):
     """Pick the network/LightGBM mix on an inner split of the training data.
 
@@ -94,6 +97,11 @@ def _choose_blend_weight(train, split, features, config, log, context_dropout, t
     same inner split (see :func:`_calibrate_blend`).
     """
     itr, iva = split_frame(train, split, test_size=0.2, seed=config.seed)
+    if len(iva) < MIN_BLEND_ROWS or len(itr) < MIN_BLEND_ROWS:
+        # e.g. most videos share the newest publish date, so a time split leaves nothing
+        # after the cutoff: no basis for a mix or its range. Use the network alone.
+        log(f"Too few rows for an inner validation split ({len(iva)}); using the network alone")
+        return 1.0, None
     inner, val = train.iloc[itr].reset_index(drop=True), train.iloc[iva].reset_index(drop=True)
     # Features fitted on the inner rows only, as the final model's are fitted without the test
     # rows: otherwise the encoders, scalers and category ids have seen the validation rows,
@@ -131,9 +139,12 @@ def _calibrate_blend(q, blended, y, quantiles) -> tuple[float, float]:
     final, larger one, whose range has a different width.
     """
     mid = quantiles.index(0.5)
-    eps = 1e-6
-    r_lo = (blended - y) / np.maximum(q[:, mid] - q[:, 0], eps)
-    r_hi = (y - blended) / np.maximum(q[:, -1] - q[:, mid], eps)
+    lo, hi = q[:, mid] - q[:, 0], q[:, -1] - q[:, mid]
+    # Floor each half-width at a tenth of its typical size: where the network's calibration
+    # collapsed a side to (almost) nothing, dividing by it would give factors in the millions
+    # and stretch every other row's range with them. (On the bundled data it never binds.)
+    r_lo = (blended - y) / np.maximum(lo, max(0.1 * float(np.median(lo)), 1e-6))
+    r_hi = (y - blended) / np.maximum(hi, max(0.1 * float(np.median(hi)), 1e-6))
     n = len(y)
 
     def level(miss: float) -> float:

@@ -21,11 +21,16 @@ def test_widen_never_lets_quantiles_cross_with_five_of_them():
 
 
 @pytest.mark.parametrize(
-    "bad", [(0.5, 0.9), (0.1, 0.5), (0.1, 0.9), (0.9, 0.5, 0.1), (0.0, 0.5, 1.0)]
+    "bad", [(0.5, 0.9), (0.1, 0.5), (0.1, 0.9), (0.1, 0.5, 0.5, 0.9), (0.0, 0.5, 1.0)]
 )
 def test_quantile_sets_without_a_median_and_both_sides_are_refused(bad):
     with pytest.raises(ValueError, match="quantiles"):
         TrainConfig(quantiles=bad)
+
+
+def test_quantiles_in_any_order_still_load_sorted():
+    # configs and models saved with another order worked before the checks were added
+    assert TrainConfig(quantiles=(0.9, 0.5, 0.1)).quantiles == (0.1, 0.5, 0.9)
 
 
 def test_quantile_lists_from_json_become_tuples():
@@ -97,3 +102,29 @@ def test_a_planned_video_counts_itself_in_the_channel_count_as_in_training():
     past = datetime.now(timezone.utc) - timedelta(days=3)
     live = VideoInput(title="t", published_at=past, channel_video_count=2).to_row()
     assert live["channel_video_count"] == 2.0  # already out: the count includes it
+
+
+def test_blend_calibration_ignores_rows_whose_range_collapsed():
+    from ytviews.pipeline import _calibrate_blend
+
+    rng = np.random.default_rng(0)
+    n = 200
+    y = rng.normal(0, 1, n)
+    blended = y + rng.normal(0, 0.5, n)
+    q = np.column_stack([blended - 1.0, blended, blended + 1.0])
+    q[:60, 0] = q[:60, 1]  # 30% of rows: the lower side collapsed to the median
+    s_lo, s_hi = _calibrate_blend(q, blended, y, (0.1, 0.5, 0.9))
+    assert s_lo < 10 and s_hi < 10  # was ~1e5: every range stretched by the collapsed rows
+
+
+def test_too_few_rows_for_an_inner_split_uses_the_network_alone(synthetic_df, monkeypatch):
+    from ytviews import pipeline
+
+    def nothing_after_the_cutoff(df, *a, **k):
+        return np.arange(len(df)), np.array([], dtype=int)
+
+    monkeypatch.setattr(pipeline, "split_frame", nothing_after_the_cutoff)
+    logs = []
+    out = pipeline._choose_blend_weight(synthetic_df, "time", None, TrainConfig(), logs.append,
+                                        0.3)  # fmt: skip
+    assert out == (1.0, None) and "network alone" in logs[0]

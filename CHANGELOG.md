@@ -182,7 +182,8 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - OCR honours `YTVIEWS_CACHE=0`, and a thumbnail the OCR engine chokes on counts as unreadable
   instead of stopping the run. A cached embedding of the wrong length (a model swapped under the
   same name) is re-encoded instead of crashing.
-- Quantile settings are checked up front (increasing, with 0.5 and one on each side; calibration
+- Quantile settings are checked up front (distinct, with 0.5 and one on each side, sorted if
+  given in another order, as before; calibration
   widens the outer two, so `(0.5, 0.9)` used to shift the median itself), and calibration keeps
   any number of quantiles ordered. A training run whose validation loss is never finite (NaN in
   the data, divergence) stops with a clear message instead of a TypeError.
@@ -227,6 +228,11 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   channel's video count, as training does (+1.7% for a channel's second video, under 1% from
   five videos up). `update` also retrains over a damaged `meta.json` or a model from an
   incompatible LightGBM or pickle version.
+- Training: when the inner split leaves too few rows to choose the network/LightGBM mix (for
+  example most videos sharing the newest publish date), the network is used alone instead of
+  crashing; and rows whose network range collapsed no longer stretch every blended range
+  (each half-width is floored at a tenth of its typical size, which never binds on the bundled
+  data: the saved model's predictions are bit-identical).
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

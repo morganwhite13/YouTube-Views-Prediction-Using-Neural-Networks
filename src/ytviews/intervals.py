@@ -20,11 +20,13 @@ def widen(q: np.ndarray, median_index: int, offset: float) -> np.ndarray:
 
 
 def check_quantiles(quantiles) -> tuple[float, ...]:
-    """Validate a quantile set: increasing, inside (0, 1), with the median and one on each side
-    (calibration widens the outermost two, so neither may be the median)."""
-    qs = tuple(float(x) for x in quantiles)
-    if list(qs) != sorted(set(qs)) or not all(0 < x < 1 for x in qs):
-        raise ValueError(f"quantiles must be increasing and inside (0, 1), got {qs}")
+    """Validate a quantile set and return it sorted: distinct, inside (0, 1), with the median
+    and one on each side (calibration widens the outermost two, so neither may be the median).
+    Any order is accepted, as it always was (models and configs saved that way still load)."""
+    raw = [float(x) for x in quantiles]
+    qs = tuple(sorted(set(raw)))
+    if len(qs) != len(raw) or not all(0 < x < 1 for x in qs):
+        raise ValueError(f"quantiles must be distinct and inside (0, 1), got {tuple(raw)}")
     if 0.5 not in qs or qs[0] >= 0.5 or qs[-1] <= 0.5:
         raise ValueError(f"quantiles need 0.5 and at least one on each side of it, got {qs}")
     return qs
