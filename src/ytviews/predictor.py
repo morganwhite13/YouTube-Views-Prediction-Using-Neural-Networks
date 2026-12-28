@@ -190,7 +190,8 @@ class VideoInput:
             "default_language": self.language or "",
             "is_short": np.nan if self.is_short is None else float(self.is_short),
         }
-        row.update(history_from_recent(self.recent_video_views, self.recent_video_age_days))
+        wait = (published - now).total_seconds() / 86400
+        row.update(history_from_recent(self.recent_video_views, self.recent_video_age_days, wait))
         row["gap_days"] = self._gap_days(published, now)
         return row
 

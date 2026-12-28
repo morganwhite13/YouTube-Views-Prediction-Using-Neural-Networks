@@ -539,7 +539,11 @@ says what to do about each problem. The usual messages:
   your training titles (it learns what a title adds beyond channel, timing and format). On the
   synthetic data it beat the frozen sentence-transformer (MAE 0.662 vs 0.683) but not TF-IDF
   (0.617), whose keyword features suit the templated synthetic titles; judge it on real data
-  with `ytviews compare-models`. `--image-encoder stats+ocr` (or `clip+ocr`,
+  with `ytviews compare-models`. One caveat: the encoder is fine-tuned on the same training
+  rows the network then learns from, so their title embeddings carry a little of their own
+  answer; on test videos they can't, which can make the network over-trust titles and the
+  ranges a bit narrow. Fitting the encoder out-of-fold would remove that; check coverage in the
+  report before relying on it. `--image-encoder stats+ocr` (or `clip+ocr`,
   `pip install 'ytviews[ocr]'`) adds thumbnail-text features: word count, text area and overlap
   with the title. The synthetic thumbnails carry no text, so it is untested on real ones.
 

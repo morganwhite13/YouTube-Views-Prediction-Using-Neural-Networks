@@ -181,6 +181,8 @@ def add_channel_history(df: pd.DataFrame, window: int = HISTORY_WINDOW) -> pd.Da
         .sort_values(["channel_id", "published_at"])
         .copy()
     )
+    # No channel id (e.g. an old import): no history, rather than one shared "" channel
+    latest = latest[latest["channel_id"].fillna("").astype(str) != ""]
     hist = _history_as_of_publish(df, latest, window)
     grouped = latest.groupby("channel_id", sort=False)
     # days since the channel's previous upload: uploading again soon may split the audience,
@@ -214,37 +216,50 @@ def add_channel_history(df: pd.DataFrame, window: int = HISTORY_WINDOW) -> pd.Da
         }).dropna(subset=["at"]).sort_values("at")  # fmt: skip
         nearest = pd.merge_asof(query, snaps, on="at", by="video_id", direction="nearest")
         own.iloc[nearest["_row"].to_numpy()] = nearest["_views"].to_numpy()
-    others = (df["channel_views"] - own).clip(lower=0)
-    df["channel_avg_views"] = np.where(vids > 1, others / (vids - 1).clip(lower=1), np.nan)
+    # ...and the uploads that came after the video (up to the channel fetch): their views are
+    # in the total but weren't there when it went up
+    later_n, later_views = _later_uploads(df, latest)
+    others = (df["channel_views"] - own - later_views).clip(lower=0)
+    before = vids - later_n  # the count at publish, the video itself included
+    df["channel_avg_views"] = np.where(before > 1, others / (before - 1).clip(lower=1), np.nan)
     df["channel_video_count"] = _video_count_at_publish(df, latest)
     return df
 
 
-def _video_count_at_publish(df: pd.DataFrame, latest: pd.DataFrame) -> pd.Series:
-    """The channel's video count when each video went up (counting the video itself).
+def _later_uploads(df: pd.DataFrame, latest: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    """For each row: how many of the channel's stored uploads were published after the video
+    and up to the channel fetch its totals come from, and their (latest) views.
 
-    The stored count is from a channel fetch, usually later, so it includes uploads made after
-    the video; at prediction time the count is today's, i.e. at publishing. Subtract the
-    channel's stored uploads published after the video and up to that fetch. Collection keeps
-    each channel's latest uploads, so the recent ones (most training rows) are all there.
+    The channel's video count and total views are from that fetch, usually later than the
+    video, so they include those uploads; at prediction time they're today's, i.e. at
+    publishing. Collection keeps each channel's latest uploads, so the recent ones (most
+    training rows) are all there.
     """
-    count = df["channel_video_count"].astype(float)
-    if count.isna().all():
-        return count
     when = df["channel_fetched_at"] if "channel_fetched_at" in df else df["fetched_at"]
     when = when.fillna(df["fetched_at"]).to_numpy("datetime64[ns]")
     published = df["published_at"].to_numpy("datetime64[ns]")
-    later = np.zeros(len(df))
-    pubs = {c: np.sort(g.to_numpy("datetime64[ns]"))
-            for c, g in latest.groupby("channel_id")["published_at"]}  # fmt: skip
+    count, views = np.zeros(len(df)), np.zeros(len(df))
     channel = df["channel_id"].to_numpy()
-    for c, times in pubs.items():
+    for c, g in latest.groupby("channel_id"):
         rows = np.flatnonzero(channel == c)
         if not len(rows):
             continue
+        g = g.sort_values("published_at")
+        times = g["published_at"].to_numpy("datetime64[ns]")
+        total = np.concatenate([[0.0], np.cumsum(g["views"].fillna(0).to_numpy(float))])
         after = np.searchsorted(times, published[rows], side="right")
-        upto = np.searchsorted(times, when[rows], side="right")
-        later[rows] = np.clip(upto - after, 0, None)
+        upto = np.maximum(np.searchsorted(times, when[rows], side="right"), after)
+        count[rows] = upto - after
+        views[rows] = total[upto] - total[after]
+    return count, views
+
+
+def _video_count_at_publish(df: pd.DataFrame, latest: pd.DataFrame) -> pd.Series:
+    """The channel's video count when each video went up (counting the video itself)."""
+    count = df["channel_video_count"].astype(float)
+    if count.isna().all():
+        return count
+    later, _ = _later_uploads(df, latest)
     return (count - later).clip(lower=1).where(count.notna())
 
 
@@ -292,15 +307,29 @@ def drop_thumbnails(
     return pd.concat([df, extra], ignore_index=True)
 
 
+SHORTS_3MIN_FROM = pd.Timestamp("2024-10-15", tz="UTC")
+
+
 def history_from_recent(
-    recent_views: list[float] | None, recent_age_days: list[float] | None = None
+    recent_views: list[float] | None,
+    recent_age_days: list[float] | None = None,
+    wait_days: float = 0.0,
 ) -> dict[str, float]:
-    """Compute ``hist_*`` values at prediction time from a channel's most recent uploads."""
-    views = np.asarray(recent_views or [], dtype=float)[:HISTORY_WINDOW]
+    """Compute ``hist_*`` values at prediction time from a channel's most recent uploads.
+
+    ``recent_age_days[i]`` is the age of the upload with ``recent_views[i]``. ``wait_days`` is
+    the time from now until the video is published (negative for one already out): uploads
+    that came after it are left out, as in training, which only sees earlier uploads.
+    """
+    views = np.asarray(recent_views or [], dtype=float)
+    ages = np.asarray(recent_age_days or [], dtype=float)[: views.size]  # the same uploads
+    if ages.size == views.size and wait_days < 0:
+        before = ages + wait_days >= 0
+        views, ages = views[before], ages[before]
+    views, ages = views[:HISTORY_WINDOW], ages[:HISTORY_WINDOW]
     if views.size == 0:
         return dict.fromkeys(HISTORY_COLUMNS, np.nan) | {"hist_count": 0.0}
     lv = log_views(views)
-    ages = np.asarray(recent_age_days or [], dtype=float)[:HISTORY_WINDOW]
     return {
         "hist_median": float(np.median(lv)),
         "hist_mean": float(lv.mean()),
@@ -375,7 +404,10 @@ def numeric_frame(df: pd.DataFrame) -> pd.DataFrame:
     out["duration_missing"] = _bool(dur.isna())
     # A detected Shorts flag (``ytviews shorts``) beats the length rule when available.
     detected = df["is_short"] if "is_short" in df else pd.Series(np.nan, index=df.index)
-    out["is_short"] = np.where(detected.notna(), detected, (dur <= 180).astype(float))
+    # YouTube raised the Shorts limit from 60 s to 3 minutes on 2024-10-15
+    published = pd.to_datetime(df["published_at"], utc=True)
+    limit = np.where(published < SHORTS_3MIN_FROM, 60.0, 180.0)
+    out["is_short"] = np.where(detected.notna(), detected, (dur <= limit).astype(float))
     out["short_known"] = _bool(detected.notna())
     out["is_long"] = _bool(dur >= 20 * 60)
     out["caption"] = df["caption"].fillna(0.0)

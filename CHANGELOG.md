@@ -233,6 +233,13 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   crashing; and rows whose network range collapsed no longer stretch every blended range
   (each half-width is floored at a tenth of its typical size, which never binds on the bundled
   data: the saved model's predictions are bit-identical).
+- Features, from a deep review of `features.py`: a video's channel average no longer includes
+  views of uploads that came after it (a later viral video raised every earlier video's
+  average, in test rows too, which flattered the time-split score: 0.490 → 0.499 MAE on the
+  synthetic data once fixed); at prediction time a published video's channel history skips
+  uploads that came after it, and upload ages are matched to the views given; length-based
+  Shorts use 60 s before 2024-10-15 and 3 minutes after; videos without a channel id no longer
+  share one channel's history. Retrain to pick these up.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
