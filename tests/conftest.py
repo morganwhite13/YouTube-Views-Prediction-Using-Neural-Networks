@@ -1,6 +1,12 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import os
+
+# Same CLI output everywhere: Typer forces a coloured terminal when GITHUB_ACTIONS is set, which
+# puts ANSI codes inside wrapped messages on CI only. Set before anything imports Typer.
+os.environ["NO_COLOR"] = "1"
+
+from datetime import datetime, timezone  # noqa: E402
 
 import pytest
 
