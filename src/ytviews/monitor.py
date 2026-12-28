@@ -58,7 +58,11 @@ def monitor(
     df = add_channel_history(df)  # history may use any earlier video, old or new
     latest = df.sort_values("fetched_at").drop_duplicates("video_id", keep="last")
     new = latest[latest["published_at"] > since].reset_index(drop=True)
-    reference = predictor.meta.get("metrics", {}).get(OURS_NAME)
+    # newest-snapshot-per-video test error, as scored here; older models only have the
+    # all-snapshot one
+    reference = predictor.meta.get("monitor_reference") or predictor.meta.get("metrics", {}).get(
+        OURS_NAME
+    )
     if new.empty:
         return MonitorResult(
             since, 0, None, reference, pd.DataFrame(columns=["week", "n", "mae_log"])

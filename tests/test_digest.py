@@ -97,3 +97,67 @@ def test_a_long_digest_still_tables_uploads_older_than_30_days(trained, syntheti
     if "Nothing published this period" not in text:
         assert "none has a snapshot yet" not in text
         assert "121-day forecast" in text
+
+
+def test_period_figures_need_a_baseline_from_about_the_start():
+    import numpy as np
+
+    t = pd.to_datetime
+    df = pd.DataFrame({
+        "channel_id": ["c"] * 2, "video_id": ["v", "v"],
+        "published_at": t(["2029-06-01"] * 2, utc=True),
+        "fetched_at": t(["2029-09-01", "2030-03-07"], utc=True),  # six months apart
+        "views": [1_000.0, 90_000.0],
+        "channel_fetched_at": t(["2029-09-01", "2030-03-07"], utc=True),
+        "subscribers_at_fetch": [100.0, 5_000.0],
+    })  # fmt: skip
+    start, end = pd.Timestamp("2030-03-01", tz="UTC"), pd.Timestamp("2030-03-08", tz="UTC")
+    # six months of growth is not "this week's"
+    assert views_gained(df, "c", start, max_baseline_age=end - start) == (0.0, 0)
+    assert np.isnan(subscriber_change(df, "c", start, end)[1])
+
+
+def test_no_channel_snapshot_in_the_period_means_an_unknown_change_not_zero():
+    import numpy as np
+
+    t = pd.to_datetime
+    df = pd.DataFrame({
+        "channel_id": ["c"] * 2, "video_id": ["v", "v"],
+        "published_at": t(["2030-01-01"] * 2, utc=True),
+        "fetched_at": t(["2030-02-27", "2030-03-07"], utc=True),
+        "views": [1.0, 2.0],
+        "channel_fetched_at": t(["2030-02-27", "2030-02-27"], utc=True),  # fetch failed this week
+        "subscribers_at_fetch": [100.0, 100.0],
+    })  # fmt: skip
+    subs, delta = subscriber_change(df, "c", pd.Timestamp("2030-03-01", tz="UTC"),
+                                    pd.Timestamp("2030-03-08", tz="UTC"))  # fmt: skip
+    assert subs == 100.0 and np.isnan(delta)
+
+
+def test_channel_stats_from_after_the_period_are_replaced_by_earlier_ones():
+    from ytviews.digest import _channel_stats_as_of
+
+    t = pd.to_datetime
+    rows = pd.DataFrame({
+        "channel_id": ["c"] * 2, "video_id": ["a", "b"],
+        "fetched_at": t(["2030-02-20", "2030-03-07"], utc=True),
+        "channel_fetched_at": t(["2030-02-20", "2030-03-10"], utc=True),  # after end
+        "subscribers_at_fetch": [100.0, 999.0],
+        "channel_views": [1e4, 9e9],
+    })  # fmt: skip
+    out = _channel_stats_as_of(rows, pd.Timestamp("2030-03-08", tz="UTC"))
+    assert out["subscribers_at_fetch"].tolist() == [100.0, 100.0]
+    assert out["channel_views"].tolist() == [1e4, 1e4]
+
+
+def test_surprises_use_history_as_of_each_publish_date(trained, synthetic_df):
+    from ytviews.analysis import outliers
+
+    p = Predictor.load(trained[0])
+    channel = _busiest_channel(synthetic_df)
+    full = outliers(p, synthetic_df, channel, latest_only=True)
+    assert full["video_id"].is_unique  # each video once
+    latest = synthetic_df.sort_values("fetched_at").drop_duplicates("video_id", keep="last")
+    old = outliers(p, latest, channel).set_index("video_id")["expected"]
+    # with earlier uploads' later views in their history, the expectations differ
+    assert (full.set_index("video_id")["expected"] - old.loc[full["video_id"]]).abs().max() > 1

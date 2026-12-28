@@ -227,6 +227,14 @@ def run_experiment(
         )
     q = reg.predict_quantiles(x_test)
     results = {OURS_NAME: regression_metrics(y_test, q[:, mid], (q[:, 0], q[:, -1]))}
+    # what `ytviews monitor` compares with: each test video once, at its newest snapshot, as
+    # it scores new videos (all snapshots weight videos and ages differently)
+    newest = (test.reset_index(drop=True).assign(_i=np.arange(len(test)))
+              .sort_values("fetched_at").drop_duplicates("video_id", keep="last")["_i"]
+              .to_numpy())  # fmt: skip
+    latest_reference = regression_metrics(
+        y_test[newest], q[newest, mid], (q[newest, 0], q[newest, -1])
+    )
     if isinstance(reg, BlendedRegressor):
         q_nn = nn.predict_quantiles(x_test)
         results[NN_ONLY_NAME] = regression_metrics(y_test, q_nn[:, mid], (q_nn[:, 0], q_nn[:, -1]))
@@ -296,6 +304,7 @@ def run_experiment(
         "train_config": config.to_dict(),
         "dataset": dataset_summary(df),
         "metrics": results,
+        "monitor_reference": latest_reference,
         "importance": importance,
         "coverage_by_segment": segments,
         "nowcast": nowcast,

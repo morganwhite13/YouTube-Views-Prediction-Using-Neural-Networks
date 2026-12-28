@@ -15,7 +15,13 @@ _LIST_FIELDS = {"tags", "recent_video_views", "recent_video_age_days"}
 _FLOAT_LIST_FIELDS = {"recent_video_views", "recent_video_age_days"}
 
 
-def outliers(predictor: Predictor, df: pd.DataFrame, channel_id: str | None = None) -> pd.DataFrame:
+def outliers(
+    predictor: Predictor,
+    df: pd.DataFrame,
+    channel_id: str | None = None,
+    *,
+    latest_only: bool = False,
+) -> pd.DataFrame:
     """Each video's actual views against what the model expected for it.
 
     ``df`` is a dataset as returned by ``VideoStore.load_dataset()``. ``factor`` > 1 means the
@@ -24,7 +30,9 @@ def outliers(predictor: Predictor, df: pd.DataFrame, channel_id: str | None = No
     """
     if predictor.target != "views":
         raise ValueError(f"this needs a views model; this model predicts {predictor.target}")
-    df = add_channel_history(df)
+    df = add_channel_history(df)  # from every snapshot given: history as of each publish date
+    if latest_only:  # then score each video once, at its newest snapshot
+        df = df.sort_values("fetched_at").drop_duplicates("video_id", keep="last")
     if channel_id:
         df = df[df["channel_id"] == channel_id]
         if df.empty:

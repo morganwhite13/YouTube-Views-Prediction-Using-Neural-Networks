@@ -263,6 +263,15 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   uplift breakdown. Multi-week `schedule` and `calendar` grids are built over local calendar
   days, so a daylight-saving change can no longer skip a day (which could crash the
   assignment). `Predictor.publish_times` takes `days=`.
+- Weekly digest: surprises and title-word lifts use each video's channel history as of its
+  publish date (they used today's counts of earlier uploads); "views gained" and the
+  subscriber change need a baseline snapshot from within one period of its start (an older
+  one counted months of growth as the week's) and a channel snapshot inside the period (else
+  the change is unknown, not +0); channel figures from snapshots after the period are
+  replaced by the newest earlier ones; "Try next" is planned from the digest's end date.
+- `ytviews monitor` compares live error with a reference scored the same way (each test video
+  once, at its newest snapshot), saved by `train` as `monitor_reference`; models saved
+  before keep the old all-snapshot reference.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

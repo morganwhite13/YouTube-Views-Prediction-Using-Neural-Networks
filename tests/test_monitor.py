@@ -70,3 +70,16 @@ def test_monitor_cli_prints_live_vs_training_and_json(trained, synthetic_db, syn
     out = json.loads(r.output)
     assert out["new_videos"] > 0 and out["live"]["mae_log"] > 0
     assert out["verdict"].startswith("not a fair test")
+
+
+def test_monitor_compares_with_a_newest_snapshot_reference(trained, synthetic_df):
+    from ytviews.evaluate import OURS_NAME
+    from ytviews.monitor import monitor
+    from ytviews.predictor import Predictor
+
+    p = Predictor.load(trained[0])
+    ref = p.meta["monitor_reference"]  # written at training time, scored as monitor scores
+    assert ref["mae_log"] != p.meta["metrics"][OURS_NAME]["mae_log"]
+    assert monitor(p, synthetic_df, since="2000-01-01").reference == ref
+    del p.meta["monitor_reference"]  # a model saved before: falls back to the old one
+    assert monitor(p, synthetic_df, since="2000-01-01").reference == p.meta["metrics"][OURS_NAME]
