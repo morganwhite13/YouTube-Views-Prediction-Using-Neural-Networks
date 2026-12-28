@@ -379,9 +379,33 @@ class VideoStore:
                     "subscribers": r.get("subscriberCount") or None,
                     "fetched_at": fetched_at,
                 }
-        # Never overwrite richer channel rows that were collected with the v2 client.
-        existing = set(self.channel_ids())
-        self.upsert_channels(c for cid, c in channels.items() if cid not in existing)
+        # Never overwrite richer channel rows that were collected with the v2 client (they have
+        # an uploads playlist); a row from an earlier legacy import is replaced by a newer one.
+        current = {
+            cid: (playlist, fetched)
+            for cid, playlist, fetched in self.conn.execute(
+                "SELECT channel_id, uploads_playlist, fetched_at FROM channels"
+            )
+        }
+        replace = []
+        for cid, c in channels.items():
+            playlist, fetched = current.get(cid, (None, None))
+            older = not fetched or _utc_iso(fetched) < _utc_iso(fetched_at)
+            if cid not in current or (not playlist and older and c["subscribers"] is not None):
+                replace.append(c)
+        self.upsert_channels(replace)
+        # Every file's subscriber count is a snapshot worth keeping (growth estimates need
+        # more than one), whatever the channels table holds; never over an existing one.
+        with self.conn:
+            self.conn.executemany(
+                "INSERT OR IGNORE INTO channel_stats (channel_id, fetched_at, subscribers) "
+                "VALUES (?,?,?)",
+                [
+                    (cid, _utc_iso(fetched_at), c["subscribers"])
+                    for cid, c in channels.items()
+                    if c["subscribers"] is not None
+                ],  # fmt: skip
+            )
         return self.upsert_videos(videos, source=f"legacy:{path.name}", keep_existing=True)
 
 

@@ -209,7 +209,10 @@ def thumbnails(
 
     folder = thumbnail_dir_for(db)
     with VideoStore(db) as store:
-        ok, failed = download_thumbnails(store, folder, workers=workers, overwrite=overwrite)
+        try:
+            ok, failed = download_thumbnails(store, folder, workers=workers, overwrite=overwrite)
+        except OSError as exc:
+            raise typer.BadParameter(f"{exc}; check your connection and try again") from None
     typer.echo(f"Downloaded {ok} thumbnails to {folder} ({failed} failed)")
 
 
@@ -224,7 +227,10 @@ def shorts(
     from .store import VideoStore
 
     with VideoStore(db) as store:
-        counts = detect_shorts(store, workers=workers, recheck=recheck)
+        try:
+            counts = detect_shorts(store, workers=workers, recheck=recheck)
+        except OSError as exc:  # what was checked before that is saved
+            raise typer.BadParameter(f"{exc}; check your connection and try again") from None
     typer.echo(
         f"{counts['shorts']} Shorts, {counts['not_shorts']} regular videos, "
         f"{counts['unknown']} could not be checked (those fall back to the length rule)"

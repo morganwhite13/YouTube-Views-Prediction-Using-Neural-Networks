@@ -9,6 +9,7 @@ creator ("will this upload beat my usual numbers?").
 from __future__ import annotations
 
 import logging
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -203,6 +204,42 @@ def refresh(client: YouTubeClient, store: VideoStore, include_channels: bool = T
     return n
 
 
+OFFLINE_AFTER = 8  # network errors in a row, with no success yet, that mean "offline"
+
+
+class _OfflineBreaker:
+    """Stops a batch of youtube.com requests once it is clearly unreachable.
+
+    Each request already handles its own failure; without this, a blackholed connection costs
+    one timeout per stored video (hours for a large store), and callers' "skip when offline"
+    branch (``except OSError``) never runs. After ``OFFLINE_AFTER`` network errors in a row
+    before any success, the rest are skipped and :meth:`check` raises OSError.
+    """
+
+    def __init__(self, what: str) -> None:
+        self.what, self.lock = what, threading.Lock()
+        self.misses, self.succeeded, self.tripped = 0, False, False
+
+    def network_error(self) -> None:
+        with self.lock:
+            self.misses += 1
+            if not self.succeeded and self.misses >= OFFLINE_AFTER:
+                self.tripped = True
+
+    def ok(self) -> None:
+        with self.lock:
+            self.succeeded = True
+
+    def check(self) -> None:
+        if self.tripped:
+            raise OSError(f"{self.what} unreachable ({self.misses} network errors in a row)")
+
+
+def _is_network_error(exc: BaseException) -> bool:
+    # HTTPError is an answer from the server (404, ...), not a connection problem
+    return isinstance(exc, OSError) and not isinstance(exc, urllib.error.HTTPError)
+
+
 def download_thumbnails(
     store: VideoStore, folder: str | Path, *, workers: int = 8, overwrite: bool = False
 ) -> tuple[int, int]:
@@ -218,11 +255,16 @@ def download_thumbnails(
         if overwrite or not (folder / f"{vid}.jpg").exists()
     }
 
+    breaker = _OfflineBreaker("the thumbnail server")
+
     def fetch(item: tuple[str, str]) -> bool:
         vid, url = item
+        if breaker.tripped:
+            return False
         try:
             with urllib.request.urlopen(url, timeout=15) as resp:
                 data = resp.read()
+            breaker.ok()
             # write then rename, so a failed write can't leave a truncated file that later runs
             # would skip as "already downloaded"
             tmp = folder / f"{vid}.jpg.part"
@@ -230,11 +272,14 @@ def download_thumbnails(
             tmp.replace(folder / f"{vid}.jpg")
             return True
         except Exception as exc:
+            if _is_network_error(exc):
+                breaker.network_error()
             log.debug("thumbnail %s failed: %s", vid, exc)
             return False
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         results = list(pool.map(fetch, todo.items()))
+    breaker.check()
     return sum(results), len(results) - sum(results)
 
 
@@ -246,7 +291,9 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def is_short(video_id: str, opener: Any = None, timeout: float = 10) -> bool | None:
+def is_short(
+    video_id: str, opener: Any = None, timeout: float = 10, breaker: Any = None
+) -> bool | None:
     """Ask youtube.com whether a video is a Short (no API quota).
 
     ``/shorts/<id>`` answers 200 for a Short and redirects to ``/watch`` for anything else.
@@ -262,8 +309,12 @@ def is_short(video_id: str, opener: Any = None, timeout: float = 10) -> bool | N
     except urllib.error.HTTPError as exc:  # redirects surface as HTTPError without a handler
         status, headers = exc.code, exc.headers
     except Exception as exc:  # noqa: BLE001
+        if breaker is not None and _is_network_error(exc):
+            breaker.network_error()
         log.debug("shorts check for %s failed: %s", video_id, exc)
         return None
+    if breaker is not None:
+        breaker.ok()  # youtube.com answered
     if status == 200:
         return True
     location = (headers.get("Location") if headers else None) or ""
@@ -277,9 +328,15 @@ def detect_shorts(
 ) -> dict[str, int]:
     """Fill the ``is_short`` flag for stored videos. Returns counts per outcome."""
     ids = store.video_ids() if recheck else store.video_ids_without_short_flag()
+    breaker = _OfflineBreaker("youtube.com")
+
+    def check(v: str) -> bool | None:
+        return None if breaker.tripped else is_short(v, opener, breaker=breaker)
+
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        flags = dict(zip(ids, pool.map(lambda v: is_short(v, opener), ids), strict=True))
+        flags = dict(zip(ids, pool.map(check, ids), strict=True))
     store.set_short_flags({k: v for k, v in flags.items() if v is not None})
+    breaker.check()  # after saving what did come back
     values = list(flags.values())
     return {"shorts": values.count(True), "not_shorts": values.count(False),
             "unknown": values.count(None)}  # fmt: skip

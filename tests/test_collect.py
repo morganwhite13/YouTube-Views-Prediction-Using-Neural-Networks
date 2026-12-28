@@ -111,3 +111,27 @@ def test_download_thumbnails_saves_good_ones_and_counts_failures(
         # already downloaded files are skipped; only the failed one is tried again
         assert download_thumbnails(store, folder, workers=2) == (0, 1)
         assert download_thumbnails(store, folder, workers=2, overwrite=True) == (len(ids) - 1, 1)
+
+
+def test_thumbnails_stop_and_raise_oserror_when_offline(tmp_path, monkeypatch, fake_youtube):
+    import pytest
+
+    from ytviews import collect
+
+    calls = []
+
+    def unreachable(url, timeout):
+        calls.append(url)
+        raise urllib.error.URLError("timed out")
+
+    with VideoStore(tmp_path / "d.db") as store:
+        collect_channels(YouTubeClient(service=fake_youtube), store, ["UC1"],
+                         max_videos_per_channel=20)  # fmt: skip
+        with store.conn:
+            store.conn.execute(
+                "UPDATE videos SET thumbnail_url = 'https://img.example/' || video_id"
+            )
+        monkeypatch.setattr(urllib.request, "urlopen", unreachable)
+        with pytest.raises(OSError, match="unreachable"):
+            download_thumbnails(store, tmp_path / "t", workers=1)
+    assert len(calls) == collect.OFFLINE_AFTER  # not one timeout per stored video

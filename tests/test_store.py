@@ -345,3 +345,23 @@ def test_channel_video_count_is_taken_back_to_publish_time():
     assert out.to_dict() == {"a": 48.0, "b": 49.0, "c": 50.0}
     df["channel_video_count"] = np.nan
     assert add_channel_history(df)["channel_video_count"].isna().all()
+
+
+def test_each_legacy_file_adds_its_subscriber_snapshot(tmp_path):
+    def write(name, subs):
+        rec = {"videoId": f"x-{name}", "channelId": "UCx", "channelTitle": "C",
+               "subscriberCount": subs, "publishedAt": "2023-01-01T00:00:00Z",
+               "views": 10}  # fmt: skip
+        (tmp_path / name).write_text(json.dumps([rec]))
+        return tmp_path / name
+
+    with VideoStore(tmp_path / "db.sqlite") as store:
+        store.import_legacy_json(write("jan.json", 1000), fetched_at="2023-01-15T00:00:00+00:00")
+        store.import_legacy_json(write("jun.json", 5000), fetched_at="2023-06-15T00:00:00+00:00")
+        store.import_legacy_json(write("none.json", None), fetched_at="2023-07-15T00:00:00+00:00")
+        snaps = store.conn.execute(
+            "SELECT fetched_at, subscribers FROM channel_stats ORDER BY fetched_at"
+        ).fetchall()
+        assert [s for _, s in snaps] == [1000, 5000]  # both kept; no empty snapshot
+        # the channels table moves to the newer legacy file, not the older
+        assert store.conn.execute("SELECT subscribers FROM channels").fetchone() == (5000,)

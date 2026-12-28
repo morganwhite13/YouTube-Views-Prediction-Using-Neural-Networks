@@ -243,6 +243,12 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - The channel report, `next_video` and the competitor report's views per subscriber use the
   newest channel snapshot that shows a subscriber count, rather than the one matched to the
   most recently fetched video (which could be months old, or hidden).
+- When youtube.com is unreachable, the Shorts check and thumbnail download stop after 8
+  network errors in a row (instead of one timeout per stored video, hours for a large store),
+  so `update` and `benchmark` skip them as intended, and `ytviews shorts`/`thumbnails` say so.
+- Importing several v1 files keeps each file's subscriber count as a snapshot (only the first
+  was kept for a channel already stored, so growth couldn't be estimated), and a newer file
+  updates a channel row that came from an older one.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

@@ -120,3 +120,28 @@ def test_export_csv(synthetic_db, tmp_path):
     assert {"title", "views", "f_log_subscribers", "f_lang_en"} <= set(df.columns)
     bad = CliRunner().invoke(app, ["export", str(tmp_path / "x.txt"), "--db", str(synthetic_db)])
     assert bad.exit_code != 0
+
+
+def test_shorts_check_stops_and_raises_oserror_when_youtube_is_unreachable(tmp_path):
+    import urllib.error
+
+    import pytest
+
+    from ytviews import collect
+    from ytviews.store import VideoStore
+
+    calls = []
+
+    class Unreachable:
+        def open(self, request, timeout):
+            calls.append(request.full_url)
+            raise urllib.error.URLError("timed out")
+
+    with VideoStore(tmp_path / "d.db") as store:
+        store.upsert_videos([{"video_id": f"v{i}", "channel_id": "UC1", "title": "t",
+                              "published_at": "2024-01-01T00:00:00Z", "views": 1,
+                              "fetched_at": "2024-02-01T00:00:00Z"}
+                             for i in range(30)])  # fmt: skip
+        with pytest.raises(OSError, match="unreachable"):
+            detect_shorts(store, opener=Unreachable(), workers=1)
+    assert len(calls) == collect.OFFLINE_AFTER
