@@ -347,26 +347,28 @@ both tables and a short one to paste here.
 
 | model | MAE (log) | R² (log) | median factor error | within 2× | p10–p90 coverage |
 |---|---|---|---|---|---|
-| **ytviews (network + LightGBM blend), tuned** | **0.500** | **0.881** | **1.49×** | **75%** | 81% |
-| neural net only, tuned | 0.543 | 0.863 | 1.54× | 69% | 91% |
-| LightGBM (all features) | 0.583 | 0.823 | 1.54× | 69% | – |
-| ridge (all features) | 0.635 | 0.793 | 1.62× | 63% | – |
+| **ytviews (network + LightGBM blend), tuned** | **0.508** | **0.880** | **1.50×** | **72%** | 86% |
+| neural net only, tuned | 0.531 | 0.870 | 1.55× | 71% | 93% |
+| LightGBM (all features) | 0.609 | 0.811 | 1.60× | 65% | – |
+| ridge (all features) | 0.642 | 0.791 | 1.62× | 63% | – |
 | channel heuristic | 0.782 | 0.702 | 1.87× | 55% | – |
 | global median | 1.629 | −0.172 | 3.81× | 26% | – |
 
-*Median factor error 1.49× = the typical prediction is within ~1.49× of the true view count.
-A second training seed gives 0.494 for the blend (84% coverage). The test set is the newest
+*Median factor error 1.50× = the typical prediction is within ~1.5× of the true view count.
+A second training seed gives 0.505 for the blend (84% coverage). The test set is the newest
 videos, and a third of them are under a week old, as in a real collection of recent uploads.
 Regenerated in December 2026 after several leakage fixes (a video's own future views in its
-channel average, channel history and video counts taken after publishing): earlier versions of
-this table were about as good (0.493) partly because of those leaks.*
+channel average, channel history and video counts taken after publishing, and later uploads'
+views in the channel average): earlier versions of this table were better (0.493, then 0.500)
+partly because of those leaks.*
 
 The synthetic data includes videos whose views keep growing or fade over months, which no
 pre-publication signal can predict; that sets a floor on the error. The network alone and
-LightGBM trade places depending on the split, and their blend (50% network here, chosen on an
+LightGBM trade places depending on the split, and their blend (60% network here, chosen on an
 inner split) beats both. The blend's p10–p90 range is re-calibrated on that inner split too;
-here it covers 81% of outcomes (84% with the second seed), close to target; the training
-report also breaks coverage down by channel size and video age (77–86% across those groups).
+here it covers 86% of outcomes (84% with the second seed), a little above the 80% target; the
+training report also breaks coverage down by channel size and video age (84–89% across those
+groups).
 `ytviews tune` (16 trials, scored on an inner validation split that never touches the test
 set) chose the settings used. On real data, compare against the baselines
 yourself: they are in every report for that reason.
@@ -376,12 +378,12 @@ everything before each cutoff, test on the next slice). On the same synthetic da
 
 | model | mean MAE (log) over 4 folds | spread (std) | within 2× |
 |---|---|---|---|
-| **blend (50% network)** | **0.615** | 0.094 | 65% |
-| neural net only | 0.632 | 0.096 | 64% |
-| LightGBM | 0.651 | 0.091 | 61% |
+| **blend (50% network)** | **0.619** | 0.095 | 64% |
+| neural net only | 0.630 | 0.100 | 64% |
+| LightGBM | 0.662 | 0.088 | 61% |
 | channel heuristic | 0.789 | 0.028 | 52% |
 
-*(Tuned settings, 3-network ensembles.)*
+*(Tuned settings, 5-network ensembles.)*
 
 The blend wins in every fold. The learned models are weakest in the earliest fold, where they
 have the least training data, and best in the latest; the channel heuristic barely changes.
