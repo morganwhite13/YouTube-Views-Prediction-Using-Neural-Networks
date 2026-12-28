@@ -26,14 +26,17 @@ from typing import Any
 
 import numpy as np
 
-from .cache import cache_dir, enabled
+from .cache import cache_dir, enabled, no_path
 
 log = logging.getLogger(__name__)
 
 OCR_DIM = 4  # log1p(words), text area, has text, title overlap
 MAX_WIDTH = 640  # thumbnails are read at this width: plenty for thumbnail-sized lettering
 MIN_CONFIDENCE = 0.5
-_WORD_RE = re.compile(r"[a-z0-9']+")
+# any script's letters and digits: "été" and "日本語" are words, not nothing
+_WORD_RE = re.compile(r"[\w']+")
+# bumped when the settings or the engine change, so old cached readings aren't reused
+CACHE_VERSION = f"v2-w{MAX_WIDTH}-c{MIN_CONFIDENCE}"
 _ENGINE: Any = None
 
 
@@ -59,16 +62,19 @@ def _engine() -> Any:
 
 
 def words(text: str) -> list[str]:
-    return _WORD_RE.findall(text.lower())
+    return [w for w in _WORD_RE.findall(text.casefold()) if w.strip("_'")]
 
 
 def read_thumbnail(path: str | Path) -> dict[str, Any] | None:
     """``{"text", "area"}`` for an image file (cached by content), or None if unreadable."""
+    if no_path(path):
+        return None
     try:
         data = Path(path).read_bytes()
-    except (OSError, TypeError):
+    except (OSError, TypeError, ValueError):
         return None
-    cache = cache_dir() / "ocr" / f"{hashlib.sha1(data).hexdigest()}.json" if enabled() else None
+    digest = hashlib.sha1(data).hexdigest()
+    cache = cache_dir() / "ocr" / CACHE_VERSION / f"{digest}.json" if enabled() else None
     if cache is not None:
         try:
             return json.loads(cache.read_text(encoding="utf-8"))
@@ -82,7 +88,7 @@ def read_thumbnail(path: str | Path) -> dict[str, Any] | None:
     except (OSError, ValueError, Image.DecompressionBombError):  # as images._open: unreadable
         return None
     if img.width > MAX_WIDTH:
-        img = img.resize((MAX_WIDTH, round(img.height * MAX_WIDTH / img.width)))
+        img = img.resize((MAX_WIDTH, max(1, round(img.height * MAX_WIDTH / img.width))))
     engine = _engine()  # outside the try: a missing install must still say how to fix it
     try:
         boxes, _ = engine(np.asarray(img))
@@ -110,7 +116,7 @@ def ocr_features(paths: Sequence[Any], titles: Sequence[str]) -> np.ndarray:
     """``(n, OCR_DIM)`` features; rows without a readable thumbnail are all zero."""
     out = np.zeros((len(paths), OCR_DIM), dtype=np.float32)
     for i, (path, title) in enumerate(zip(paths, titles, strict=True)):
-        read = read_thumbnail(path) if path else None
+        read = read_thumbnail(path)  # None for a missing path (None, NaN, pd.NA) too
         if read is None:
             continue
         found = words(read["text"])

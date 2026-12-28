@@ -37,13 +37,25 @@ def text_key(text: str) -> str:
     return hashlib.sha1(text.encode("utf-8")).hexdigest()
 
 
+def no_path(path) -> bool:
+    """True for a missing path: None, NaN, pandas' NA (string/Arrow columns) or empty."""
+    if path is None:
+        return True
+    try:
+        if path != path:  # NaN
+            return True
+    except TypeError:  # pd.NA: its truth value is ambiguous
+        return True
+    return not str(path)
+
+
 def file_key(path) -> str | None:
     """Hash of a file's bytes, or None when there is no readable file."""
-    if path is None or (isinstance(path, float) and path != path) or not str(path):
+    if no_path(path):
         return None
     try:
         return hashlib.sha1(Path(path).read_bytes()).hexdigest()
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError):
         return None
 
 

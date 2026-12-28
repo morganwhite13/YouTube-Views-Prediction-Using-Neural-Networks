@@ -173,3 +173,47 @@ def test_a_thumbnail_gone_since_its_stats_were_remembered_counts_as_missing(monk
     )
     out, missing = enc.transform([str(kept), str(gone)])  # used to raise in face_stats(None)
     assert list(missing) == [False, True] and not out[1].any()
+
+
+def test_a_decompression_bomb_and_pd_na_are_unreadable_not_fatal(tmp_path, monkeypatch):
+    import pandas as pd
+    from PIL import Image
+
+    from ytviews import images
+    from ytviews.cache import file_key
+
+    path = tmp_path / "huge.png"
+    Image.new("RGB", (200, 200)).save(path)
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100)  # 40000 px is over twice the limit
+    assert images._open(str(path)) is None
+    out, missing = images.ImageStatsEncoder().transform([str(path), pd.NA])
+    assert missing.all() and not out.any()
+    assert file_key(pd.NA) is None and images._open(pd.NA) is None
+
+
+def test_faces_of_an_image_that_became_unreadable_are_missing_not_zero(tmp_path, monkeypatch):
+    import pytest
+    from PIL import Image
+
+    from ytviews import images
+
+    if not images.faces_available():
+        pytest.skip("face detection not installed")
+    monkeypatch.setenv("YTVIEWS_CACHE_DIR", str(tmp_path / "cache"))
+    path = tmp_path / "t.jpg"
+    Image.new("RGB", (64, 64), (90, 120, 200)).save(path)
+    enc = images.ImageStatsEncoder()
+    enc.faces = True
+    enc.transform([str(path)])  # its statistics are now remembered
+    stat = path.stat()
+    path.write_bytes(path.read_bytes()[:40])  # replaced by a truncated download mid-run
+    import os
+
+    # the remembered statistics still match it (as when the swap lands between two reads)
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    old_key = (str(path), stat.st_mtime_ns, stat.st_size)
+    images._STATS_MEMO[(str(path), stat.st_mtime_ns, path.stat().st_size)] = images._STATS_MEMO[
+        old_key
+    ]
+    out, missing = enc.transform([str(path)])
+    assert missing[0] and not out.any()

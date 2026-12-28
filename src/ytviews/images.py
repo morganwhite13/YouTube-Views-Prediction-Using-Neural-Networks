@@ -39,12 +39,16 @@ def thumbnail_dir_for(db_path: str | Path) -> Path:
 def _open(path: Any):
     from PIL import Image
 
-    if path is None or (isinstance(path, float) and np.isnan(path)) or not str(path):
+    from .cache import no_path
+
+    if no_path(path):
         return None
     try:
         with Image.open(path) as img:
             return img.convert("RGB")
-    except (OSError, ValueError):
+    # DecompressionBombError (over twice Pillow's pixel limit) is not an OSError: without it,
+    # one huge thumbnail stopped a whole training run instead of counting as unreadable
+    except (OSError, ValueError, TypeError, Image.DecompressionBombError):
         return None
 
 
@@ -58,7 +62,9 @@ _STATS_MEMO_MAX = 200_000
 
 def _cached_stats(path: Any) -> np.ndarray | None:
     """:func:`image_stats` of the image at ``path`` (None if unreadable), remembered."""
-    if path is None or (isinstance(path, float) and np.isnan(path)) or not str(path):
+    from .cache import no_path
+
+    if no_path(path):
         return None
     try:
         st = os.stat(path)
@@ -226,17 +232,25 @@ class ImageStatsEncoder:
             present = [i for i in present if keys[i] is not None]
 
             def encode(batch: list[Any]) -> np.ndarray:
+                # an image that can't be decoded now (replaced by a truncated download since
+                # its statistics were read) is NaN, as in CLIP: never cached as "no faces"
                 images = [_open(p) for p in batch]
                 return np.stack([
-                    face_stats(img) if img is not None else np.zeros(FACE_DIM, np.float32)
+                    face_stats(img) if img is not None else np.full(FACE_DIM, np.nan, np.float32)
                     for img in images
                 ])  # fmt: skip
 
             if present:
-                out[present, STATS_DIM:] = cached_encode(
+                faces = cached_encode(
                     FACE_CACHE_NAMESPACE, [keys[i] for i in present], [paths[i] for i in present],
                     encode, FACE_DIM,
                 )  # fmt: skip
+                bad = ~np.isfinite(faces).all(axis=1)
+                faces[bad] = 0.0
+                out[present, STATS_DIM:] = faces
+                unreadable = [i for i, b in zip(present, bad, strict=True) if b]
+                out[unreadable] = 0.0
+                missing[unreadable] = True
         return out, missing
 
 

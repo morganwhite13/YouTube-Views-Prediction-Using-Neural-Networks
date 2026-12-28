@@ -314,6 +314,14 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - `backtest` scores the blend the way training makes it: the network/LightGBM weight is chosen
   on an inner split of each fold (it was fixed at 50%), and LightGBM uses the config's
   `augmented_weight`. The row is now called `blend`, and the fold log names the weight.
+- Thumbnails: one huge image (a Pillow "decompression bomb"), a very wide and thin image, or a
+  missing path stored as pandas' `NA` (string or Arrow columns) counts as an unreadable
+  thumbnail instead of stopping training or prediction. Face features of an image that
+  became unreadable mid-run are marked missing, not cached as "no faces".
+- Thumbnail text (OCR): words in any script count (`été`, `日本語`; only ASCII did, so
+  non-English thumbnails read as having no text). Cached readings are kept per OCR settings
+  version, so they are read again once after this update. A model trained before this update
+  sees slightly different text features for non-English thumbnails; retrain to match.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
