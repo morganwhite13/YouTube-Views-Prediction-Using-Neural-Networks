@@ -119,15 +119,14 @@ def test_tfidf_encodes_each_distinct_text_once_with_the_same_result():
     assert enc.transform([]).shape == (0, enc.output_dim)
 
 
-def test_tfidf_counts_each_title_once_and_keeps_ngrams_when_words_are_all_rare():
+def test_tfidf_keeps_char_ngrams_when_every_word_is_rare():
     from ytviews.text import TfidfSvdEncoder
 
-    # 60 distinct titles, each fetched 3 times; every word is in one title only
-    titles = [f"zq{i}x vb{i}k" for i in range(60)] * 3
+    titles = [f"zq{i}x vb{i}k" for i in range(60)]  # no word is in two titles
     enc = TfidfSvdEncoder(8).fit(titles)
     words = [p for _, p in enc._vectorizer.transformer_list if p.analyzer == "word"]
-    assert not words  # no word is in 2 titles: repeats of one title don't count
-    assert enc.output_dim > 1 and enc.transform(titles[:2]).any()  # char n-grams kept
+    assert not words  # nothing passes min_df for words...
+    assert enc.output_dim > 1 and enc.transform(titles[:2]).any()  # ...the n-grams are kept
 
 
 def test_the_multilingual_encoder_is_recorded_as_itself():

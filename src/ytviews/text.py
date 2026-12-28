@@ -46,10 +46,11 @@ class TfidfSvdEncoder:
         self._svd: TruncatedSVD | None = None
 
     def fit(self, texts: list[str]) -> TfidfSvdEncoder:
-        # each distinct text once: every snapshot of a video repeats its title, so counting
-        # rows let any word of a twice-fetched video pass min_df ("in at least 2 videos") and
-        # weighted the vocabulary and the SVD toward videos fetched most often
-        texts = list(dict.fromkeys(t.lower() for t in texts))
+        # Fitted on the rows as given, repeats included: the network trains on one row per
+        # snapshot, and fitting on each distinct title once (which also makes min_df mean "in
+        # two videos") measured worse on the synthetic time split, blend MAE 0.508 -> 0.520
+        # and 0.505 -> 0.518 on two seeds (0.516 with min_df=1 too).
+        texts = [t.lower() for t in texts]
         min_df = 2 if len(texts) >= 50 else 1
         parts = []
         for vectorizer in (
