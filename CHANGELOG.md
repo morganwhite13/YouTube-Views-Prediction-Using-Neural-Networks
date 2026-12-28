@@ -328,6 +328,11 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   retrained with the English-only model); `update` takes the encoder from the loaded model,
   which also fixes models saved before.
 - The fine-tuned title encoder returns an empty 2-D batch for no titles (it crashed).
+- A `.env` file in the current directory is read when ytviews is installed normally (it was
+  only found from inside the source checkout).
+- Synthetic data: cumulative views never go down (a fifth of repeat snapshots had fewer views
+  than the one before), each channel's uploads are in date order, and no upload is dated in
+  the future. Benchmarks on the synthetic data were re-run; see the README.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

@@ -9,7 +9,9 @@ from ytviews.report_html import render_html, scatter_svg
 def _blend_meta(trained):
     meta = json.loads((trained[0] / "meta.json").read_text(encoding="utf-8"))
     ours = meta["metrics"][OURS_NAME]
-    baselines = [m["mae_log"] for k, m in meta["metrics"].items() if k != OURS_NAME]
+    baselines = [
+        m["mae_log"] for k, m in meta["metrics"].items() if k not in (OURS_NAME, NN_ONLY_NAME)
+    ]
     best = min(baselines)
     ours["mae_log"] = best - 0.3
     meta["metrics"][NN_ONLY_NAME] = {**ours, "mae_log": ours["mae_log"] + 0.02}

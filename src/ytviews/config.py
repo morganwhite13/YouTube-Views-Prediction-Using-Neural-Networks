@@ -24,9 +24,11 @@ class Settings:
 
 def load_settings() -> Settings:
     try:
-        from dotenv import load_dotenv
+        from dotenv import find_dotenv, load_dotenv
 
-        load_dotenv()
+        # from the current directory up: with no argument it searches upward from this file,
+        # which for an installed (non-editable) package is site-packages, never the project
+        load_dotenv(find_dotenv(usecwd=True))
     except ImportError:  # pragma: no cover - python-dotenv is a core dependency
         pass
     return Settings(

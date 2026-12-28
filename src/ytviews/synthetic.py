@@ -94,13 +94,19 @@ def generate_records(
         else:
             start = now - timedelta(days=float(span + rng.uniform(30, 600)))
         total_views = 0.0
+        day = start
         for v in range(n_videos):
-            published = start + timedelta(days=v * cadence * rng.uniform(0.6, 1.4))
-            if published >= now - timedelta(hours=6):
+            # gaps added up, so uploads are in date order (jittering each whole offset
+            # shuffled them); at least 1.2 days apart, so each lands on a later day than the
+            # last once its time of day is drawn
+            if v:
+                day += timedelta(days=float(cadence * rng.uniform(0.6, 1.4)))
+            published = day.replace(
+                hour=int(rng.integers(0, 24)), minute=int(rng.integers(0, 60)), second=0,
+                microsecond=0,
+            )  # fmt: skip
+            if published >= now - timedelta(hours=6):  # after the time of day: never ahead
                 break
-            published = published.replace(
-                hour=int(rng.integers(0, 24)), minute=int(rng.integers(0, 60)), second=0
-            )
             probs = np.exp(style - style.max())
             hook, hook_effect = hook_items[rng.choice(len(hook_items), p=probs / probs.sum())]
             topic = rng.choice(topics)
@@ -123,7 +129,10 @@ def generate_records(
                 + _timing_effect(published)
                 + rng.normal(0, 0.55)
             )
-            drift = rng.normal(0, 0.3)  # evergreen (>0) vs fading (<0) videos
+            # how fast views keep coming after the first weeks: evergreen videos keep
+            # growing, fading ones level off (a rate, never negative: cumulative views
+            # can't go down, and a shrinking factor made a fifth of the snapshots do so)
+            tail = max(0.25 + rng.normal(0, 0.3), 0.0)
             # Engagement: likes/comments per view vary by channel and by hook style.
             like_rate = like_base * np.exp(0.3 * hook_effect + erng.normal(0, 0.3))
             comment_rate = comment_base * np.exp(erng.normal(0, 0.4))
@@ -157,8 +166,7 @@ def generate_records(
                 age = (fetched - published).total_seconds() / 86400
                 if age < 1 / 24:
                     continue
-                growth = (1 - np.exp(-age / 4.0)) * (1 + 0.25 * np.log1p(age / 30))
-                growth *= np.exp(drift * np.log1p(age / 30))
+                growth = (1 - np.exp(-age / 4.0)) * (1 + tail * np.log1p(age / 30))
                 views = int(np.exp(potential) * growth)
                 engagement = {
                     "likes": None if likes_hidden else int(views * like_rate),
