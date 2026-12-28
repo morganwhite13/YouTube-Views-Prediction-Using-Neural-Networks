@@ -280,6 +280,14 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   measured over the same recent uploads as the other metrics (old uploads made a weekly
   channel look idle); share metrics need a 10-point gap to be a hint (one Short in 30 uploads
   isn't a style); channels without a stored title are named by their id, not "nan".
+- `ytviews outliers`, `channel-report` and the reports `update` writes use channel history as
+  of each publish date (from every snapshot), like the digest; the channel report picks each
+  video's newest snapshot (it took an arbitrary one).
+- Every text file ytviews reads or writes (reports, HTML pages, JSON) is UTF-8, so `R²` and
+  `×` survive on Windows, where the locale encoding garbled them or failed after training.
+- `benchmark` keeps what it collected when the API errors part-way (for example a wrong
+  `--region`: the codes are ISO, `GB` not `UK`) and carries on with a hint, instead of
+  stopping with a traceback.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

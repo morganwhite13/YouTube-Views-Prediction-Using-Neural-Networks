@@ -39,3 +39,25 @@ def test_heatmap_keeps_24_columns_on_a_daylight_saving_day(trained):
     html = _heatmap(grid)
     # 25 header cells, then per weekday a label and exactly 24 hour cells
     assert html.count("<div") - 2 == 25 + 7 * 25
+
+
+def test_channel_report_scores_with_history_as_of_publish(trained, synthetic_df, monkeypatch):
+    from ytviews.analysis import outliers
+    from ytviews.channel_report import channel_report_html
+    from ytviews.predictor import Predictor
+
+    p = Predictor.load(trained[0])
+    channel = synthetic_df.groupby("channel_id")["video_id"].nunique().idxmax()
+    seen = {}
+    import ytviews.channel_report as cr
+
+    real = cr.outliers
+
+    def spy(pred, df, ch, **k):
+        seen.update(k)
+        return real(pred, df, ch, **k)
+
+    monkeypatch.setattr(cr, "outliers", spy)
+    channel_report_html(p, synthetic_df, channel)
+    assert seen.get("latest_only") is True
+    assert outliers(p, synthetic_df, channel, latest_only=True)["video_id"].is_unique

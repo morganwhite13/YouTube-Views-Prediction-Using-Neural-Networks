@@ -285,7 +285,9 @@ class Predictor:
         for stale in ("network.onnx", "network.onnx.data", "network.json"):  # old export
             (path / stale).unlink(missing_ok=True)
         joblib.dump(self.features, path / FEATURES_FILE)
-        (path / META_FILE).write_text(json.dumps(self.meta, indent=2, default=str))
+        (path / META_FILE).write_text(
+            json.dumps(self.meta, indent=2, default=str), encoding="utf-8"
+        )
         return path
 
     @classmethod
@@ -305,7 +307,7 @@ class Predictor:
         if backend == "auto":
             backend = "torch" if _torch_installed() else "onnx"
         features = joblib.load(path / FEATURES_FILE)
-        meta = json.loads((path / META_FILE).read_text())
+        meta = json.loads((path / META_FILE).read_text(encoding="utf-8"))
         reg: Any
         if backend == "onnx":
             from .onnx_backend import OnnxNetwork

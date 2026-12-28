@@ -352,8 +352,8 @@ def render_html(
 
 def write_html_report(model_dir: str | Path, out: str | Path, standalone: bool = True) -> Path:
     model_dir, out = Path(model_dir), Path(out)
-    meta = json.loads((model_dir / "meta.json").read_text())
+    meta = json.loads((model_dir / "meta.json").read_text(encoding="utf-8"))
     preds_path = model_dir / "test_predictions.csv"
     preds = pd.read_csv(preds_path) if preds_path.exists() else None
-    out.write_text(render_html(meta, preds, standalone=standalone))
+    out.write_text(render_html(meta, preds, standalone=standalone), encoding="utf-8")
     return out

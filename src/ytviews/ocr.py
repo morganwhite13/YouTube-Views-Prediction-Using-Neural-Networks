@@ -71,7 +71,7 @@ def read_thumbnail(path: str | Path) -> dict[str, Any] | None:
     cache = cache_dir() / "ocr" / f"{hashlib.sha1(data).hexdigest()}.json" if enabled() else None
     if cache is not None:
         try:
-            return json.loads(cache.read_text())
+            return json.loads(cache.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             pass
     from PIL import Image
@@ -100,7 +100,7 @@ def read_thumbnail(path: str | Path) -> dict[str, Any] | None:
     if cache is not None:
         try:
             cache.parent.mkdir(parents=True, exist_ok=True)
-            cache.write_text(json.dumps(result))
+            cache.write_text(json.dumps(result), encoding="utf-8")
         except OSError:
             pass
     return result

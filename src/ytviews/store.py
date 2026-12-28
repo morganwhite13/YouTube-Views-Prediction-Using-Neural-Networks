@@ -355,7 +355,7 @@ class VideoStore:
                 .replace(microsecond=0)
                 .isoformat()
             )
-        records = json.loads(path.read_text())
+        records = json.loads(path.read_text(encoding="utf-8"))
         videos, channels = [], {}
         for r in records:
             videos.append(

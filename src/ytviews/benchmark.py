@@ -52,6 +52,13 @@ def collect_dataset(
                                   max_videos_per_channel=videos_per_channel, **filters)  # fmt: skip
     except QuotaExceeded as exc:
         log(f"Stopped collecting: {exc}")
+    except Exception as exc:  # noqa: BLE001 - API or network error, after the client's retries
+        # Keep what's stored and carry on to enrichment and training, with a hint; a wrong
+        # --region (e.g. UK instead of GB) is the usual 400.
+        log(
+            f"Stopped collecting after an API error ({type(exc).__name__}: {exc}). What was "
+            "collected is kept; check --region codes (ISO, e.g. GB) and run again later."
+        )
     return total
 
 
@@ -136,5 +143,5 @@ def run_benchmark(
             image_encoder=image_encoder, config=config, log=log,
         )  # fmt: skip
     path = out_dir / "REAL_RESULTS.md"
-    path.write_text(render_results(dataset_summary(df), metas))
+    path.write_text(render_results(dataset_summary(df), metas), encoding="utf-8")
     return path

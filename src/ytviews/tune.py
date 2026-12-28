@@ -107,11 +107,11 @@ def save_config(cfg: TrainConfig, path: str | Path, **tuned_with: Any) -> None:
     """Write the config; ``tuned_with`` (split, test_size) is recorded so `train` can warn if
     it is used with a different test set."""
     data = cfg.to_dict() | ({"tuned_with": tuned_with} if tuned_with else {})
-    Path(path).write_text(json.dumps(data, indent=2))
+    Path(path).write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
 def load_config(path: str | Path) -> TrainConfig:
-    return config_from_dict(json.loads(Path(path).read_text()))
+    return config_from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
 
 
 def config_from_dict(data: dict) -> TrainConfig:

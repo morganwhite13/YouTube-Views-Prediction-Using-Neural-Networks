@@ -95,10 +95,10 @@ def test_style_hints_ignore_a_single_short_and_use_recent_pace():
 def test_a_channel_without_a_title_is_named_by_its_id():
     import numpy as np
 
-    from ytviews.competitors import _channel_name
+    from ytviews.channel_report import channel_name
 
-    assert _channel_name(pd.DataFrame({"channel_title": [np.nan]}), "UC1") == "UC1"
-    assert _channel_name(pd.DataFrame({"channel_title": ["Real"]}), "UC1") == "Real"
+    assert channel_name(pd.DataFrame({"channel_title": [np.nan]}), "UC1") == "UC1"
+    assert channel_name(pd.DataFrame({"channel_title": ["Real"]}), "UC1") == "Real"
 
 
 def test_upload_pace_comes_from_the_recent_uploads(trained, synthetic_df):

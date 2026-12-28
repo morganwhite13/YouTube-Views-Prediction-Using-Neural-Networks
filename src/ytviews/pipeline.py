@@ -313,8 +313,8 @@ def run_experiment(
     Predictor(final_features, final_reg, meta).save(out_dir)
     log_experiment(out_dir, meta)
     test_pred.to_csv(out_dir / "test_predictions.csv", index=False)
-    (out_dir / "report.md").write_text(render_report(meta))
-    (out_dir / "MODEL_CARD.md").write_text(render_model_card(meta))
+    (out_dir / "report.md").write_text(render_report(meta), encoding="utf-8")
+    (out_dir / "MODEL_CARD.md").write_text(render_model_card(meta), encoding="utf-8")
     _maybe_plot(out_dir, test_pred, importance, target)
     return meta
 
@@ -568,4 +568,4 @@ def _maybe_plot(
 
 
 def load_report(model_dir: str | Path) -> dict[str, Any]:
-    return json.loads((Path(model_dir) / "meta.json").read_text())
+    return json.loads((Path(model_dir) / "meta.json").read_text(encoding="utf-8"))

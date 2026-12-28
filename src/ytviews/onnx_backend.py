@@ -72,7 +72,8 @@ def export_onnx(model_dir: str | Path, opset: int = 18) -> Path:
                 "interval_offset": float(nn_reg.interval_offset),
             },
             indent=2,
-        )
+        ),
+        encoding="utf-8",
     )
     return out
 
@@ -105,7 +106,7 @@ class OnnxNetwork:
         session = ort.InferenceSession(
             str(model_dir / ONNX_FILE), options, providers=["CPUExecutionProvider"]
         )
-        return cls(session, json.loads((model_dir / ONNX_META_FILE).read_text()))
+        return cls(session, json.loads((model_dir / ONNX_META_FILE).read_text(encoding="utf-8")))
 
     def predict_quantiles(self, inputs: dict[str, np.ndarray], calibrated: bool = True):
         feed = {

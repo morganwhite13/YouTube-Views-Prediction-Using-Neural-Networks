@@ -319,7 +319,7 @@ def train(
         from .tune import load_config
 
         cfg = load_config(config)
-        tuned = json.loads(config.read_text()).get("tuned_with", {})
+        tuned = json.loads(config.read_text(encoding="utf-8")).get("tuned_with", {})
         if tuned and (tuned.get("split") != split or tuned.get("test_size") != test_size):
             typer.secho(
                 f"Warning: {config} was tuned with split={tuned.get('split')}, test_size="
@@ -344,7 +344,7 @@ def train(
         log=typer.echo,
     )
     typer.echo("")
-    typer.echo((out / "report.md").read_text())
+    typer.echo((out / "report.md").read_text(encoding="utf-8"))
     typer.echo(f"Model saved to {out} ({meta['elapsed_s']}s)")
 
 
@@ -799,7 +799,7 @@ def plan(
         timezone_name=timezone, use_llm=llm,
     )  # fmt: skip
     if html_out:
-        html_out.write_text(plan_html(result))
+        html_out.write_text(plan_html(result), encoding="utf-8")
     if record:
         from .planner import record_plan
         from .store import VideoStore
@@ -1079,9 +1079,9 @@ def outliers(
     from .predictor import Predictor
 
     p = Predictor.load(model)
-    df = _load_training_frame(db, all_snapshots=False)
+    df = _load_training_frame(db)  # every snapshot: history as of each publish date
     try:
-        table = find_outliers(p, df, channel_id)
+        table = find_outliers(p, df, channel_id, latest_only=True)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     if csv:
@@ -1209,7 +1209,7 @@ def doctor(
     if (model / "meta.json").exists():
         from .predictor import model_is_outdated
 
-        meta = json.loads((model / "meta.json").read_text())
+        meta = json.loads((model / "meta.json").read_text(encoding="utf-8"))
         synthetic = meta.get("dataset", {}).get("synthetic")
         if model_is_outdated(model):
             line(False, f"model {model} was trained by an older ytviews with different features: "
@@ -1237,7 +1237,7 @@ def models(
 
     rows = []
     for meta_path in sorted(directory.glob("*/meta.json")):
-        meta = json.loads(meta_path.read_text())
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
         ours = meta.get("metrics", {}).get(OURS_NAME) or meta.get("metrics", {}).get(
             "neural net (ours)", {}
         )
@@ -1286,7 +1286,9 @@ def experiments(
     if not path.exists():
         typer.echo(f"No experiment log at {path} yet; it is written by `ytviews train`.")
         return
-    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    rows = [
+        json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
+    ]
     table = pd.DataFrame(rows).tail(last)
     table["created_at"] = table["created_at"].str[:16].str.replace("T", " ")
     table["data"] = np.where(table["synthetic"], "synthetic", "real")
@@ -1433,7 +1435,7 @@ def channel_report(
 
     _check_timezone(timezone)
     p = Predictor.load(model)
-    df = _load_training_frame(db, all_snapshots=False)
+    df = _load_training_frame(db)
     try:
         path = write_channel_report(p, df, channel_id, out, timezone_name=timezone)
     except ValueError as exc:
@@ -1462,7 +1464,7 @@ def compare_channels_cmd(
     text = to_markdown(result)
     typer.echo(text)
     if out:
-        out.write_text(text + "\n")
+        out.write_text(text + "\n", encoding="utf-8")
         typer.echo(f"\nWrote {out}")
 
 
@@ -1494,7 +1496,7 @@ def digest(
         typer.echo(text)
     else:
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(text)
+        out.write_text(text, encoding="utf-8")
         typer.echo(f"Wrote {out}")
 
 
@@ -1602,7 +1604,7 @@ def report(
     path = model / "report.md"
     if not path.exists():
         raise typer.BadParameter(f"no report at {path}")
-    typer.echo(path.read_text())
+    typer.echo(path.read_text(encoding="utf-8"))
 
 
 def _promote(candidate: Path, model: Path) -> None:
@@ -1717,7 +1719,7 @@ def update(
         unloadable = True
         typer.echo(f"the model at {model} could not be loaded ({type(exc).__name__}: {exc})")
         try:
-            old = json.loads((model / "meta.json").read_text())
+            old = json.loads((model / "meta.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             old = {}
     outdated = unloadable or (existing is not None and existing.features.outdated)
@@ -1806,19 +1808,18 @@ def update(
         typer.secho(f"no model at {model}, so no model report; run `ytviews train`", fg="yellow")
     if channel and (model / "meta.json").exists():
         p = Predictor.load(model)
-        latest = _load_training_frame(db, all_snapshots=False)
         from .digest import weekly_digest
 
         everything = _load_training_frame(db)
         for ch in channel:
             try:
                 out = write_channel_report(
-                    p, latest, ch, reports / f"channel-{ch}.html", timezone_name=timezone
+                    p, everything, ch, reports / f"channel-{ch}.html", timezone_name=timezone
                 )
                 typer.echo(f"wrote {out}")
                 if p.target == "views":
                     text = weekly_digest(p, everything, ch, timezone_name=timezone)
-                    (reports / f"digest-{ch}.md").write_text(text)
+                    (reports / f"digest-{ch}.md").write_text(text, encoding="utf-8")
                     typer.echo(f"wrote {reports / f'digest-{ch}.md'}")
             except ValueError as exc:
                 typer.secho(f"{ch}: {exc}", fg="yellow")
@@ -1895,7 +1896,7 @@ def benchmark(
     path = run_benchmark(df, out, text_encoder=text_encoder, image_encoder=image_encoder,
                          log=typer.echo)  # fmt: skip
     typer.secho(f"\nWrote {path}", bold=True)
-    typer.echo(path.read_text().split("## For the README")[-1].strip())
+    typer.echo(path.read_text(encoding="utf-8").split("## For the README")[-1].strip())
 
 
 @app.command()
@@ -1917,7 +1918,7 @@ def demo(
     df = _load_training_frame(db)
     cfg = TrainConfig(ensemble=2)
     run_experiment(df, out, text_encoder=encoder, image_encoder="stats", config=cfg, log=typer.echo)
-    typer.echo((out / "report.md").read_text())
+    typer.echo((out / "report.md").read_text(encoding="utf-8"))
     p = Predictor.load(out)
     base = VideoInput(title="", subscribers=250_000, category_id="20", duration_s=900)
     typer.echo("Title comparison for a 250K-subscriber gaming channel (7 days after upload):")

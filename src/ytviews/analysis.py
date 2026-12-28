@@ -24,7 +24,9 @@ def outliers(
 ) -> pd.DataFrame:
     """Each video's actual views against what the model expected for it.
 
-    ``df`` is a dataset as returned by ``VideoStore.load_dataset()``. ``factor`` > 1 means the
+    ``df`` is a dataset as returned by ``VideoStore.load_dataset(all_snapshots=True)``, with
+    ``latest_only=True`` to score each video once: channel history then uses each earlier
+    upload's views when the video went up, as training does. ``factor`` > 1 means the
     video beat expectations. If the model was trained on these same videos the expectations are
     in-sample and somewhat flattering, so treat small factors as noise.
     """

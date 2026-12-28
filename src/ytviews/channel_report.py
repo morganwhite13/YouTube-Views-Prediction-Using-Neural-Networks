@@ -146,6 +146,12 @@ def _video_from_row(row: pd.Series, earlier: pd.DataFrame) -> VideoInput:
     )  # fmt: skip
 
 
+def channel_name(rows: pd.DataFrame, channel_id: str) -> str:
+    """The channel's stored title, or its id when there is none (a NaN title is truthy)."""
+    title = rows["channel_title"].iloc[-1] if "channel_title" in rows else None
+    return str(title) if isinstance(title, str) and title.strip() else channel_id
+
+
 def current_subscribers(rows: pd.DataFrame) -> float:
     """The channel's subscriber count at its most recent fetch. ``subscribers`` holds each
     video's estimate at publish time, which for a channel that hasn't uploaded in months is
@@ -309,11 +315,12 @@ def channel_report_html(
     top: int = 5,
     live_horizon_days: float = 30,
 ) -> str:
-    table = outliers(predictor, df, channel_id)
+    # ``df``: every snapshot, so each video's history is as of its publish date (as training)
+    table = outliers(predictor, df, channel_id, latest_only=True)
     live = live_uploads(predictor, df, channel_id, horizon_days=live_horizon_days)
-    videos = df[df["channel_id"] == channel_id].sort_values("published_at")
-    latest = videos.drop_duplicates("video_id", keep="last")
-    name = str(latest["channel_title"].iloc[-1] or channel_id)
+    videos = df[df["channel_id"] == channel_id].sort_values("fetched_at")
+    latest = videos.drop_duplicates("video_id", keep="last").sort_values("published_at")
+    name = channel_name(latest, channel_id)
     subs = current_subscribers(latest)
     cat = latest["category_id"].mode().iloc[0]
     grid = predictor.publish_times(next_video(latest), timezone_name)
@@ -386,5 +393,8 @@ def write_channel_report(
     predictor: Predictor, df: pd.DataFrame, channel_id: str, out: str | Path, **kwargs
 ) -> Path:
     out = Path(out)
-    out.write_text("<!doctype html>\n" + channel_report_html(predictor, df, channel_id, **kwargs))
+    out.write_text(
+        "<!doctype html>\n" + channel_report_html(predictor, df, channel_id, **kwargs),
+        encoding="utf-8",
+    )
     return out

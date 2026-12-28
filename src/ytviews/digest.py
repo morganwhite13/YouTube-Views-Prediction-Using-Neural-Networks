@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 
 from .analysis import outliers, title_terms
-from .channel_report import live_uploads, next_video
+from .channel_report import channel_name, live_uploads, next_video
 from .predictor import Predictor
 
 RECENT_DAYS = 90  # surprises are picked from uploads published this recently
@@ -152,7 +152,7 @@ def weekly_digest(
     rows = _channel_stats_as_of(rows, end)
     latest = rows.sort_values("fetched_at").drop_duplicates("video_id", keep="last")
     latest = latest.sort_values("published_at")
-    name = str(latest["channel_title"].iloc[-1] or channel_id)
+    name = channel_name(latest, channel_id)
     # Scored with history as of each publish date (all snapshots), as in training; each video
     # once, at its newest snapshot; then narrowed below.
     scored = outliers(predictor, rows, channel_id, latest_only=True)

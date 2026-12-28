@@ -16,7 +16,7 @@ import numpy as np
 import pandas as pd
 
 from .analysis import outliers
-from .channel_report import current_subscribers
+from .channel_report import channel_name, current_subscribers
 from .features import numeric_frame
 from .predictor import Predictor
 
@@ -87,13 +87,8 @@ def _channel_metrics(
         "most common hour (UTC)": int(published.dt.hour.mode().iloc[0]),
         "thumbnail brightness": bright,
         "thumbnail saturation": sat,
-        "_name": _channel_name(rows, channel_id),
+        "_name": channel_name(rows, channel_id),
     }
-
-
-def _channel_name(rows: pd.DataFrame, channel_id: str) -> str:
-    title = rows["channel_title"].iloc[-1] if "channel_title" in rows else None
-    return str(title) if isinstance(title, str) and title.strip() else channel_id  # NaN: the id
 
 
 PERCENT = {"beat the model's range", "Shorts share", "titles with a number",
