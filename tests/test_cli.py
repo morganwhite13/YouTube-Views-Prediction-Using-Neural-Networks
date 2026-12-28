@@ -286,3 +286,30 @@ def test_track_by_title_dates_the_video_hours_ago(trained, monkeypatch):
     assert r.exit_code == 0, r.output
     expected = datetime.now(timezone.utc) - timedelta(hours=20)
     assert seen and abs((seen[0] - expected).total_seconds()) < 60  # not "published now"
+
+
+def test_backtest_blends_as_the_shipped_model_does(synthetic_db, monkeypatch):
+    from ytviews import backtest as bt
+    from ytviews.store import VideoStore
+    from ytviews.train import TrainConfig
+
+    with VideoStore(synthetic_db) as store:
+        df = store.load_dataset(all_snapshots=True)
+    seen = {"weights": [], "augmented": []}
+    real_gbm = bt._fit_gbm
+
+    def gbm_spy(df, features, seed, context_dropout=0.3, augmented_weight=0.3, target="views"):
+        seen["augmented"].append(augmented_weight)
+        return real_gbm(df, features, seed, context_dropout, augmented_weight, target)
+
+    def choose(*a, **k):
+        seen["weights"].append(0.8)
+        return 0.8, None
+
+    monkeypatch.setattr(bt, "_fit_gbm", gbm_spy)
+    monkeypatch.setattr(bt, "_choose_blend_weight", choose)
+    cfg = TrainConfig(ensemble=1, epochs=10, patience=3, augmented_weight=0.6)
+    res = bt.backtest(df, folds=2, text_encoder="tfidf", image_encoder="none", config=cfg,
+                      log=lambda _: None)  # fmt: skip
+    assert "blend" in set(res["model"]) and seen["weights"] == [0.8, 0.8]
+    assert seen["augmented"] == [0.6, 0.6]  # the config's setting, as training uses

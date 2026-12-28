@@ -17,7 +17,7 @@ import pandas as pd
 from .baselines import ChannelHeuristic
 from .evaluate import regression_metrics
 from .features import FeatureBuilder, add_channel_history, log_views
-from .pipeline import _fit_gbm, _fit_regressor, _lightgbm_available
+from .pipeline import _choose_blend_weight, _fit_gbm, _fit_regressor, _lightgbm_available
 from .train import BlendedRegressor, TrainConfig
 
 
@@ -29,11 +29,20 @@ def backtest(
     text_encoder: str = "auto",
     image_encoder: str = "auto",
     config: TrainConfig | None = None,
-    blend_weight: float = 0.5,
+    blend_weight: float | None = None,
     log: Callable[[str], None] = print,
 ) -> pd.DataFrame:
     """One row per (fold, model) with metrics; fold k trains on the first
-    ``start + k * step`` fraction of videos (by publish date) and tests on the next ``step``."""
+    ``start + k * step`` fraction of videos (by publish date) and tests on the next ``step``.
+
+    The blend is made as the shipped model makes it: its weight and range are chosen on an
+    inner split of each fold's training data (``blend_weight`` fixes the weight instead), and
+    both learners use the config's settings.
+
+    Training rows are every snapshot of the videos published before the cutoff, including
+    ones fetched later: a collection that started recently has almost nothing fetched before
+    older cutoffs. Those later snapshots are views at older ages, which a model trained at the
+    cutoff could not have seen, so the folds can be slightly optimistic."""
     config = replace(config or TrainConfig(), ensemble=(config.ensemble if config else 2))
     df = add_channel_history(df).reset_index(drop=True)
     published = df.groupby("video_id")["published_at"].transform("min")
@@ -55,12 +64,18 @@ def backtest(
         nn = _fit_regressor(train, features, config, None, 0.3)
         preds = {"neural net": nn.predict(x_test)}
         if gbm_ok:
-            gbm = _fit_gbm(train, features, config.seed)
+            gbm = _fit_gbm(train, features, config.seed, 0.3, config.augmented_weight)
             preds["lightgbm"] = gbm.predict(features.flat(x_test, one_hot=False))
-            # the blend as the shipped model makes it (LightGBM extended below its youngest
-            # training age along the network's growth curve)
-            blend = BlendedRegressor(nn, gbm, features, blend_weight, age_floor=features.age_floor)
-            preds[f"blend ({blend_weight:.0%} net)"] = blend.predict(x_test)
+            # the blend as the shipped model makes it: weight chosen on an inner split of this
+            # fold's training data, LightGBM extended below its youngest training age
+            weight = blend_weight
+            if weight is None:
+                weight, _ = _choose_blend_weight(
+                    train, "time", features, config, lambda _: None, 0.3
+                )
+            blend = BlendedRegressor(nn, gbm, features, weight, age_floor=features.age_floor)
+            preds["blend"] = blend.predict(x_test)
+            log(f"fold {k + 1}: blend weight {weight:.0%} network")
         heuristic = ChannelHeuristic().fit(train, None, log_views(train["views"].to_numpy()))
         preds["channel heuristic"] = heuristic.predict(test, None)
         for name, pred in preds.items():

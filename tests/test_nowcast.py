@@ -26,7 +26,9 @@ def test_model_ships_a_calibrated_nowcast(trained):
     _, meta = trained
     nc = meta["nowcast"]
     assert nc["calibrated"] and nc["n_pairs"] >= 20
-    assert 0.3 < nc["b"] < 1.5  # early surprises largely persist in the synthetic data
+    assert nc["form"] == "decay"
+    # a day-old surprise, a week later (h = log 7): it largely persists in the synthetic data
+    assert 0.3 < 1 + np.log(7) * (nc["b"] + nc["c"] * np.log1p(1.0)) < 1.5
     assert nc["resid_q"][0] < 0 < nc["resid_q"][1]
 
 
@@ -68,7 +70,10 @@ def test_early_views_beat_the_model_alone_on_held_out_pairs(synthetic_df, traine
     yl = log_views(late["views"].to_numpy())
     e1 = log_views(early["views"].to_numpy()) - pe
     ages = (early["fetched_at"] - early["published_at"]).dt.total_seconds().to_numpy() / 86400
-    nowcast = pl + nc["a"] + e1 * (nc["b"] + nc["c"] * np.log1p(ages))
+    late_ages = (late["fetched_at"] - late["published_at"]).dt.total_seconds().to_numpy() / 86400
+    from ytviews.nowcast import _persisted
+
+    nowcast = pl + nc["a"] + _persisted(nc, e1, np.log1p(ages), np.log(late_ages / ages))
     assert np.abs(nowcast - yl).mean() < 0.6 * np.abs(pl - yl).mean()
 
 
@@ -140,3 +145,27 @@ def test_a_live_video_is_not_part_of_its_own_history():
     assert row["hist_count"] == 2  # not its own 5,000 views
     assert abs(row["gap_days"] - (5.0 - 20 / 24)) < 1e-6  # the upload before it, not itself
     assert row["channel_video_count"] == 10.0  # already out: no +1 for a planned upload
+
+
+def test_a_forecast_just_ahead_stays_next_to_the_observed_views(trained):
+    p = Predictor.load(trained[0])
+    expected = p.predict(VideoInput(**{**VIDEO.__dict__, "age_days": 0.9}))[0].median
+    for factor in (0.1, 10):  # far behind and far ahead of the model
+        f = p.track(VIDEO, expected * factor, 0.9, days=(1.0, 30.0)).forecast
+        model_1d = p.predict(VideoInput(**{**VIDEO.__dict__, "age_days": 1.0}))[0].median
+        # 2.4 hours later: about where the video is now, not pulled most of the way back
+        assert 0.7 < (f["median"].iloc[0] / model_1d) / factor < 1.4
+
+
+def test_track_of_a_live_video_without_a_publish_time(trained):
+    from datetime import datetime, timedelta, timezone
+
+    p = Predictor.load(trained[0])
+    # a channel with 3 uploads, the newest 3 days old (before this video, which is 2 days old)
+    live = {**VIDEO.__dict__, "channel_video_count": 3, "recent_video_views": [1e4, 2e4, 5e4],
+            "recent_video_age_days": [3.0, 10.0, 20.0]}  # fmt: skip
+    published = datetime.now(timezone.utc) - timedelta(days=2)
+    given = p.track(VideoInput(**{**live, "published_at": published}), 5000, 2.0)
+    unknown = p.track(VideoInput(**{**live, "published_at": None}), 5000, 2.0)
+    # the same video: not scored as a planned upload published "now"
+    assert np.isclose(given.expected_views, unknown.expected_views, rtol=1e-3)

@@ -303,6 +303,17 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   target coverage and ⚠ marks follow the model's quantiles instead of assuming p10–p90/80%;
   the scatter plot no longer crashes when every value is in one decade. The model, channel
   and plan pages declare UTF-8, so `×`, `–` and `10³` survive being opened from disk or email.
+- Early-views forecast: an early lead or lag now persists in full at the start of the
+  forecast and fades (or grows) with how far ahead it reaches. The old fit applied one damping
+  at every horizon, so the forecast for two hours ahead could jump far from the views just
+  observed. On held-out synthetic pairs the new form's error is also lower. Models saved
+  before keep their fitted form.
+- `POST /track` (and `Predictor.track`) without `published_at` treats the video as published
+  `observed_age_days` ago, as `ytviews track` does, instead of as a planned upload published
+  now (another upload on the channel, the current hour and weekday).
+- `backtest` scores the blend the way training makes it: the network/LightGBM weight is chosen
+  on an inner split of each fold (it was fixed at 50%), and LightGBM uses the config's
+  `augmented_weight`. The row is now called `blend`, and the fold log names the weight.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
