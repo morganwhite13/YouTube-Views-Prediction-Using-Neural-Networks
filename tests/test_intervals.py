@@ -65,3 +65,35 @@ def test_history_ages_are_floored_as_in_training():
 
     h = history_from_recent([1e4], [0.0])  # uploaded moments ago
     assert h["hist_log_age"] == pytest.approx(np.log1p(MIN_AGE_DAYS))
+
+
+def test_the_gap_uses_the_newest_upload_from_before_the_video():
+    from datetime import datetime, timedelta, timezone
+
+    from ytviews.predictor import VideoInput
+
+    now = datetime.now(timezone.utc)
+    ten_days_ago = now - timedelta(days=10)
+    v = VideoInput(title="t", recent_video_age_days=[3.0, 12.0, 20.0])  # no views needed
+    assert abs(v._gap_days(ten_days_ago, now) - 2.0) < 1e-9  # 12 days ago, not the 3-day one
+    assert np.isnan(v._gap_days(now - timedelta(days=30), now))  # every upload came after it
+
+
+def test_a_video_planned_now_right_after_an_upload_has_a_zero_gap():
+    from ytviews.predictor import VideoInput
+
+    row = VideoInput(title="t", recent_video_views=[1000.0], recent_video_age_days=[0.0]).to_row()
+    assert row["gap_days"] == 0.0
+
+
+def test_a_planned_video_counts_itself_in_the_channel_count_as_in_training():
+    from datetime import datetime, timedelta, timezone
+
+    from ytviews.predictor import VideoInput
+
+    planned = VideoInput(title="t", channel_video_count=1, channel_total_views=5000).to_row()
+    assert planned["channel_video_count"] == 2.0  # its own upload included
+    assert planned["channel_avg_views"] == 5000.0  # the average is still of the existing one
+    past = datetime.now(timezone.utc) - timedelta(days=3)
+    live = VideoInput(title="t", published_at=past, channel_video_count=2).to_row()
+    assert live["channel_video_count"] == 2.0  # already out: the count includes it

@@ -484,6 +484,14 @@ def test_only_incompatible_saves_count_as_outdated():
     assert not is_incompatible_save(ImportError("onnxruntime"))
     assert not is_incompatible_save(MemoryError())
     assert not is_incompatible_save(ValueError("YTVIEWS_BACKEND must be torch or onnx"))
+    import json
+
+    try:
+        json.loads("")  # an empty meta.json, left by an interrupted save
+    except json.JSONDecodeError as exc:
+        assert is_incompatible_save(exc)
+    assert is_incompatible_save(ValueError("unsupported pickle protocol: 6"))
+    assert is_incompatible_save(type("LightGBMError", (Exception,), {})("model format"))
 
 
 def test_update_explains_a_missing_package_instead_of_retraining(trained, synthetic_db, tmp_path,

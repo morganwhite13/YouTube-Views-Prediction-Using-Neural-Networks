@@ -48,6 +48,14 @@ def is_incompatible_save(exc: BaseException) -> bool:
         return False
     if isinstance(exc, RuntimeError):
         return "state_dict" in str(exc)  # the network's layers changed shape
+    import json
+
+    if isinstance(exc, json.JSONDecodeError):
+        return True  # a damaged meta.json (an interrupted save): retraining rewrites it
+    if isinstance(exc, ValueError):  # mostly settings (YTVIEWS_BACKEND), except these
+        return "pickle protocol" in str(exc)
+    if type(exc).__name__ == "LightGBMError":  # a GBM saved by an incompatible LightGBM
+        return True
     # TypeError: a saved class whose constructor or __setstate__ changed
     return isinstance(
         exc, pickle.UnpicklingError | AttributeError | IndexError | KeyError | EOFError | TypeError
@@ -150,7 +158,8 @@ class VideoInput:
         return cls(**fields)
 
     def to_row(self) -> dict[str, Any]:
-        published = self.published_at or datetime.now(timezone.utc)
+        now = datetime.now(timezone.utc)  # read once: gap and count compare against the same time
+        published = self.published_at or now
         if published.tzinfo is None:
             published = published.replace(tzinfo=timezone.utc)
         # Training data is in UTC, so hour/weekday features must be computed in UTC too.
@@ -169,9 +178,11 @@ class VideoInput:
             "published_at": pd.Timestamp(published),
             "fetched_at": pd.Timestamp(published + timedelta(days=self.age_days)),
             "subscribers": np.nan if self.subscribers is None else float(self.subscribers),
+            # Training counts the video itself (features._video_count_at_publish); a planned
+            # video isn't in the channel's count yet, so it is added here.
             "channel_video_count": np.nan
             if self.channel_video_count is None
-            else float(self.channel_video_count),
+            else float(self.channel_video_count) + (published >= now),
             "channel_avg_views": avg,
             "caption": float(self.caption),
             "definition": "hd" if self.hd else "sd",
@@ -180,20 +191,21 @@ class VideoInput:
             "is_short": np.nan if self.is_short is None else float(self.is_short),
         }
         row.update(history_from_recent(self.recent_video_views, self.recent_video_age_days))
-        row["gap_days"] = self._gap_days(published)
+        row["gap_days"] = self._gap_days(published, now)
         return row
 
-    def _gap_days(self, published: datetime) -> float:
+    def _gap_days(self, published: datetime, now: datetime | None = None) -> float:
         if self.days_since_last_upload is not None:
             return max(float(self.days_since_last_upload), 0.0)
-        if not self.recent_video_age_days or not self.recent_video_views:
+        if not self.recent_video_age_days:  # only the ages matter, not the views
             return np.nan
-        # Gap at publish time: the newest upload's age now, plus the wait until publishing (minus
-        # the time since, for a video already out). Negative: that upload came after this video,
-        # so the real gap is unknown.
-        wait = (published - datetime.now(timezone.utc)).total_seconds() / 86400
-        gap = float(min(self.recent_video_age_days)) + wait
-        return gap if gap >= 0 else np.nan
+        # Gap at publish time: an upload's age now, plus the wait until publishing (minus the
+        # time since, for a video already out). Uploads that came after this video (negative)
+        # are skipped, so the newest one before it counts.
+        now = now or datetime.now(timezone.utc)
+        wait = (published - now).total_seconds() / 86400
+        gaps = [float(a) + wait for a in self.recent_video_age_days if float(a) + wait >= 0]
+        return min(gaps) if gaps else np.nan
 
 
 @dataclass

@@ -221,6 +221,12 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   is a 401, not a 500; a model from an incompatible ytviews, or one served with ONNX before
   `export-onnx`, gets a 503 that says what to do; responses never fail on a NaN ratio; repeated
   503s no longer keep earlier requests' data alive in memory.
+- Predictions: the gap since the last upload uses the newest upload from *before* the video
+  (one that came after no longer makes it unknown), needs only the uploads' ages, and is 0, not
+  unknown, for a video planned right after an upload. A planned video now counts itself in the
+  channel's video count, as training does (+1.7% for a channel's second video, under 1% from
+  five videos up). `update` also retrains over a damaged `meta.json` or a model from an
+  incompatible LightGBM or pickle version.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
