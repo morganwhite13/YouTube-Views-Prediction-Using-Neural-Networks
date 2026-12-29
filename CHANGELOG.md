@@ -439,6 +439,11 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   of silently mixing in the video itself; a publish-time grid from an older snapshot (the
   weekly digest) counts ages and uploads from that snapshot (new `VideoInput.as_of`), and a
   naive `start` is local time in the grid's zone, not the server's.
+- Features: a numeric column that never varied in training is left unscaled even when
+  pandas reports its std as float noise (1e-15) rather than 0 (any other value at prediction
+  hit the clip limit, e.g. subscribers when training on one channel snapshot); when training
+  almost always knew the Shorts flag (after `ytviews shorts`), an input without it uses the
+  length rule as if known instead of an "unknown" the network barely saw.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

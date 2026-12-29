@@ -341,6 +341,8 @@ def drop_thumbnails(
 
 
 SHORTS_3MIN_FROM = pd.Timestamp("2024-10-15", tz="UTC")
+SHORT_KNOWN_RATE = 0.99  # trained with the Shorts flag this often: treat a missing one as known
+MIN_STD = 1e-8  # a numeric column varying less than this in training is left unscaled
 SAME_UPLOAD_DAYS = 1 / 24  # an upload this close to a live video's publish time is that video
 
 
@@ -548,7 +550,7 @@ class FeatureBuilder:
         subs = num["log_subscribers"]
         for col in SIZE_IMPUTED:
             both = num[col].notna() & subs.notna()
-            if both.sum() >= 20 and subs[both].std() > 0:
+            if both.sum() >= 20 and subs[both].std() > MIN_STD:  # not a constant (polyfit)
                 slope, intercept = np.polyfit(subs[both], num.loc[both, col], 1)
                 self.size_imputers_[col] = (float(intercept), float(slope))
         # Where the training data actually was, for the inputs people most often push past it.
@@ -557,9 +559,16 @@ class FeatureBuilder:
             for col in RANGE_CHECKS
             if num[col].notna().sum() >= 20
         }
+        # When training almost always knew the Shorts flag (after `ytviews shorts`), an input
+        # without it is told the length rule's guess as if known: "unknown" there would be a
+        # value the network barely saw (standardised to the clip limit)
+        self.short_known_rate_ = float(num["short_known"].mean())
         filled = self._impute(num)
         self.means_ = filled.mean()
-        self.stds_ = filled.std().replace(0, 1.0).fillna(1.0)
+        std = filled.std().fillna(1.0)
+        # a constant column's std comes out as float noise (1e-15), not 0: leave it unscaled,
+        # or any other value lands on the clip limit
+        self.stds_ = std.where(std > MIN_STD, 1.0)
         cats = sorted(c for c in df["category_id"].astype(str).unique() if c)
         self.categories_ = {c: i + 1 for i, c in enumerate(cats)}  # 0 = unknown
         self.feature_names_ = list(NUMERIC_FEATURES)
@@ -708,6 +717,9 @@ class FeatureBuilder:
             j = cols[col]
             missing = np.isnan(arr[:, j]) & ~np.isnan(subs)
             arr[missing, j] = intercept + slope * subs[missing]
+        rate = getattr(self, "short_known_rate_", None)  # models saved before: as they were
+        if rate is not None and rate >= SHORT_KNOWN_RATE and "short_known" in cols:
+            arr[:, cols["short_known"]] = 1.0  # is_short already holds the length rule
         medians = self.medians_.reindex(num.columns).to_numpy(float)
         holes = np.isnan(arr)
         arr[holes] = np.broadcast_to(medians, arr.shape)[holes]
