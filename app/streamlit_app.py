@@ -13,6 +13,7 @@ import streamlit as st
 
 from ytviews.categories import CATEGORY_NAMES
 from ytviews.drafts import (
+    DraftsUnreadable,
     delete_draft,
     load_drafts,
     parse_view_counts,
@@ -166,12 +167,18 @@ with st.sidebar:
         d1, d2 = st.columns(2)
         d1.button("Load", on_click=_load_draft, args=(pick,), width="stretch")
         if d2.button("Delete", width="stretch"):
-            delete_draft(pick)
-            st.rerun()
+            try:
+                delete_draft(pick)
+                st.rerun()
+            except DraftsUnreadable as exc:
+                st.error(str(exc))
     draft_name = st.text_input("Save the form as", placeholder="defaults to the title")
     if st.button("Save draft", width="stretch"):
-        st.toast(f'Saved "{_md(save_draft(draft_name, _draft_fields()))}"')
-        st.rerun()
+        try:
+            st.toast(f'Saved "{_md(save_draft(draft_name, _draft_fields()))}"')
+            st.rerun()
+        except DraftsUnreadable as exc:  # left as it is, not replaced by this one draft
+            st.error(str(exc))
 
 st.title("📈 How many views will this video get?")
 
@@ -331,8 +338,11 @@ with plan_tab:
         )  # fmt: skip
         if not stale and k2.button("Save the best version as a draft", width="stretch"):
             fields = _draft_fields() | {"title": plan.best.title}
-            name = save_draft(plan.best.title, fields, suffix=" (plan)")
-            st.toast(f'Saved "{_md(name)}"')
+            try:
+                name = save_draft(plan.best.title, fields, suffix=" (plan)")
+                st.toast(f'Saved "{_md(name)}"')
+            except DraftsUnreadable as exc:
+                st.error(str(exc))
 
 
 with predict_tab:

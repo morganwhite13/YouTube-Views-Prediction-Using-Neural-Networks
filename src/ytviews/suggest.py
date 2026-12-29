@@ -64,6 +64,7 @@ _FIRST_PERSON = re.compile(
 # A draft that already has a format: "X vs Y" or "$1 vs ..." comparisons get no second
 # format; a trailing format word ("iPhone 17 Review") is dropped to find the topic.
 _COMPARISON = re.compile(r"\bvs\.?\b|\$\d", re.IGNORECASE)
+_SEPARATORS = re.compile(r"\s*([|:\-–])(?:\s*[|:\-–])+\s*")  # "A | | B": a removed middle
 _FORMAT_SUFFIX = re.compile(
     r"\s+(?:review|tutorial|guide|explained|unboxing|tier list|ranked|reaction)$", re.IGNORECASE
 )
@@ -73,8 +74,12 @@ _SMALL_WORDS = {"a", "an", "and", "as", "at", "but", "by", "for", "in", "of", "o
 
 def _core(title: str) -> str:
     core = _FILLER.sub("", title)
+    core = _SEPARATORS.sub(r" \1 ", core)  # "A | Episode 5 | B" -> "A | B"
     core = re.sub(r"[|:\-–]+\s*$", "", core)
-    return re.sub(r"\s+", " ", core).strip(" !?.|-–:") or title.strip()
+    core = re.sub(r"\s+", " ", core)
+    # a trailing "?" keeps a question a question, and a leading "-" before a number is a sign
+    core = re.sub(r"^(?:[\s!?.|:–]|-(?!\d))+", "", core).rstrip(" !.|-–:")
+    return core or title.strip()
 
 
 def _title_case(text: str) -> str:
@@ -93,9 +98,15 @@ def _title_case(text: str) -> str:
 _ARTICLE = re.compile(r"^(?:the|a|an|my|this|our)\s+", re.I)
 _TOPIC_TAIL = re.compile(
     r"\s+(?:for|in|over|after)\s+(?:\d+|a|an|one|two|three|a\s+few)\s+"
-    r"(?:minutes?|hours?|days?|weeks?|months?|years?)\b.*$|\s+(?:every\s?day|daily)\b.*$",
+    r"(?:minutes?|hours?|days?|weeks?|months?|years?)\b.*$|\s+(?:every\s?day|daily)\s*$",
     re.I,
 )
+
+
+def _repeats(template: str, topic: str) -> bool:
+    """Whether ``template``'s words after the topic are already how the topic ends."""
+    tail = template.split("{core}", 1)[1].strip().lower()
+    return bool(tail) and topic.lower().rstrip().endswith(tail)
 
 
 def rule_based_variants(title: str) -> list[str]:
@@ -107,6 +118,8 @@ def rule_based_variants(title: str) -> list[str]:
     a title-cased version.
     """
     core = _title_case(_core(title))
+    if not core.strip():
+        return []  # nothing to rewrite (a blank draft)
     out = [t.format(core=core) for t in _CLAUSE_TEMPLATES]
     templates = _TOPIC_TEMPLATES
     topic = None
@@ -120,7 +133,8 @@ def rule_based_variants(title: str) -> list[str]:
     elif not _COMPARISON.search(core):
         topic = _FORMAT_SUFFIX.sub("", core) or core
     if topic and not _COMPARISON.search(topic):
-        out += [t.format(core=topic) for t in templates]
+        # "X Challenge" + "{core} Challenge" would say it twice
+        out += [t.format(core=topic) for t in templates if not _repeats(t, topic)]
     words = core.split()
     plain = [i for i, w in enumerate(words) if w.isalpha() and w == w[:1].upper() + w[1:].lower()]
     if plain:
@@ -128,6 +142,7 @@ def rule_based_variants(title: str) -> list[str]:
         out.append(" ".join(words[:i] + [words[i].upper()] + words[i + 1 :]))
     if core != title.strip():
         out.append(core)  # draft without episode numbers / brackets, or title-cased
+    out = [t.strip() for t in out]
     return [t for t in dict.fromkeys(out) if t and len(t) <= 100 and t != title.strip()]
 
 

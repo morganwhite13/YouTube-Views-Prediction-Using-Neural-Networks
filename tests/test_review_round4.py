@@ -52,7 +52,9 @@ def test_an_undecodable_drafts_file_stops_the_save_instead_of_being_garbled(tmp_
     path = tmp_path / "drafts.json"
     raw = '{"I Tried 🔥 Ramen": {"title": "x"}}'.encode() + b"\xff"
     path.write_bytes(raw)
-    with pytest.raises(UnicodeDecodeError):
+    from ytviews.drafts import DraftsUnreadable
+
+    with pytest.raises(DraftsUnreadable):  # a clear error naming the file, which is kept
         save_draft("Other", {"title": "o"}, path)
     assert path.read_bytes() == raw
 

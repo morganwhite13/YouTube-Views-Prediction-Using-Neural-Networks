@@ -68,6 +68,10 @@ _UTF8_MULTIBYTE = re.compile(
 )
 
 
+class DraftsUnreadable(OSError):
+    """The drafts file exists but can't be read or decoded; it is left as it is."""
+
+
 def _read(path: Path, quarantine: bool = False) -> dict[str, dict[str, Any]]:
     """Name -> fields. Only a missing file is no drafts: an unreadable one (locked, no access)
     raises, so a save never replaces it. With ``quarantine`` (saves, under the lock), a corrupt
@@ -76,7 +80,14 @@ def _read(path: Path, quarantine: bool = False) -> dict[str, dict[str, Any]]:
         raw = path.read_bytes()
     except FileNotFoundError:
         return {}
-    text = _decode(raw)  # outside the try: an undecodable file stops a save, never replaced
+    except OSError as exc:
+        raise DraftsUnreadable(f"can't read the saved drafts in {path}: {exc}") from exc
+    try:  # an undecodable file stops a save, never replaced (it may be recoverable)
+        text = _decode(raw)
+    except UnicodeDecodeError as exc:
+        raise DraftsUnreadable(
+            f"the saved drafts in {path} aren't valid text; fix or move the file to save drafts"
+        ) from exc
     try:
         data = json.loads(text)
         if not isinstance(data, dict):

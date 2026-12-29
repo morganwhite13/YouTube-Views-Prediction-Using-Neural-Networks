@@ -467,6 +467,13 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   below-zero medians the current model is spared; the competitor report says its
   expectations are in-sample whenever the compared uploads were collected before the model
   was trained (a `--no-refit` model saw most of them too).
+- Title suggestions keep the draft's meaning: a blank draft gets none (it got
+  `" - Here's What Happened"`); a removed episode marker between separators leaves one
+  (`Minecraft | Finale`, not `Minecraft | | Finale`); a question's `?` and a leading minus
+  sign (`-40 Degrees`) are kept; templates don't repeat the topic's last word
+  (`... Challenge Challenge`); "daily" inside a topic (`Cheap Daily Vitamins`) no longer cuts
+  it short. A drafts file that can't be read or decoded is a clear message in the app, naming
+  the file, instead of a traceback on every save (the file is still never replaced).
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
