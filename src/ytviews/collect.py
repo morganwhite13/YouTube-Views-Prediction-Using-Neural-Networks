@@ -226,13 +226,15 @@ def refresh(client: YouTubeClient, store: VideoStore, include_channels: bool = T
     Each API call's 50 videos are stored before the next call, so running out of quota
     part-way keeps everything fetched so far.
     """
-    ids, n = store.video_ids(), 0
-    for i in range(0, len(ids), BATCH):
-        n += store.upsert_videos(client.videos(ids[i : i + BATCH]), source="refresh")
+    # Channels first (a few calls), then videos stalest first: a run that runs out of quota
+    # still refreshes every channel, and the next one carries on with the videos it missed.
     if include_channels:
         channel_ids = store.channel_ids()
         for i in range(0, len(channel_ids), BATCH):
             store.upsert_channels(client.channels(channel_ids[i : i + BATCH]))
+    ids, n = store.video_ids_stalest_first(), 0
+    for i in range(0, len(ids), BATCH):
+        n += store.upsert_videos(client.videos(ids[i : i + BATCH]), source="refresh")
     missing = store.known_channel_ids_without_stats()
     if missing:
         store.upsert_channels(client.channels(missing))

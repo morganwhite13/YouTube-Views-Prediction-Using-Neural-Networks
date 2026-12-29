@@ -118,8 +118,13 @@ class VideoStore:
         # only known snapshot.
         # Only written when needed: opening a store for reading must not take a write lock (a
         # read-only file, or a collection job holding the lock, would make every command fail).
+        # (a row with every count blank, as a v1 import can leave, is no snapshot: it would
+        # qualify on every open and make each one write)
+        # fmt: off
         missing = "FROM channels WHERE fetched_at IS NOT NULL AND channel_id NOT IN " \
-                  "(SELECT DISTINCT channel_id FROM channel_stats)"  # fmt: skip
+                  "(SELECT DISTINCT channel_id FROM channel_stats) AND (subscribers IS NOT " \
+                  "NULL OR channel_views IS NOT NULL OR channel_video_count IS NOT NULL)"
+        # fmt: on
         if self.conn.execute(f"SELECT EXISTS (SELECT 1 {missing})").fetchone()[0]:
             with self.conn:
                 self.conn.execute(
@@ -205,6 +210,16 @@ class VideoStore:
     # ------------------------------------------------------------------ reads
     def video_ids(self) -> list[str]:
         return [r[0] for r in self.conn.execute("SELECT video_id FROM videos")]
+
+    def video_ids_stalest_first(self) -> list[str]:
+        """Video ids, those refreshed longest ago first (never refreshed: first of all), so a
+        refresh cut short by quota carries on where the last one stopped."""
+        rows = self.conn.execute(
+            "SELECT v.video_id FROM videos v LEFT JOIN video_stats s USING (video_id) "
+            "GROUP BY v.video_id ORDER BY MAX(s.fetched_at) IS NOT NULL, MAX(s.fetched_at), "
+            "v.video_id"
+        )
+        return [r[0] for r in rows]
 
     def thumbnail_urls(self) -> dict[str, str]:
         rows = self.conn.execute(
@@ -435,6 +450,19 @@ class VideoStore:
                     if c["subscribers"] is not None
                 ],  # fmt: skip
             )
+        # View counts only grow: a legacy snapshot with fewer views than one fetched before its
+        # date is misdated (the file's time is a copy's or checkout's, not the fetch's) and would
+        # become the video's "latest" count. Leave those out.
+        when = _utc_iso(fetched_at)
+        earlier = dict(self.conn.execute(
+            "SELECT video_id, MAX(views) FROM video_stats WHERE fetched_at < ? GROUP BY video_id",
+            (when,),
+        ).fetchall())  # fmt: skip
+        videos = [
+            v for v in videos
+            if v["views"] is None or earlier.get(v["video_id"]) is None
+            or float(v["views"]) >= float(earlier[v["video_id"]])
+        ]  # fmt: skip
         return self.upsert_videos(videos, source=f"legacy:{path.name}", keep_existing=True)
 
 

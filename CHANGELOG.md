@@ -444,6 +444,12 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   hit the clip limit, e.g. subscribers when training on one channel snapshot); when training
   almost always knew the Shorts flag (after `ytviews shorts`), an input without it uses the
   length rule as if known instead of an "unknown" the network barely saw.
+- Store and collection: a v1 import that left a channel with no counts no longer makes
+  every later open of the store write (failing on a read-only copy, or while `collect`
+  holds the lock); a v1 snapshot with fewer views than one fetched before its date (a copied
+  or checked-out file's time, not the fetch's) is left out instead of becoming the video's
+  latest count; `refresh` updates channels first and videos stalest first, so a run cut
+  short by quota carries on where the last one stopped instead of redoing the same videos.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

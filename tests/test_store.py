@@ -117,7 +117,8 @@ def test_refresh_keeps_batches_fetched_before_quota_runs_out(tmp_path, monkeypat
         client = YouTubeClient(service=FakeYouTube(), quota_budget=7)
         with pytest.raises(QuotaExceeded):
             refresh(client, store)
-        assert store.counts()["snapshots"] - before == 7 * 50  # 7 calls' worth kept
+        # 7 calls: the channel's first (so a short run still refreshes it), then 6 of videos
+        assert store.counts()["snapshots"] - before == 6 * 50
 
 
 def test_latest_snapshot_is_chosen_by_time_not_text(tmp_path):
