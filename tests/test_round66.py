@@ -1,5 +1,6 @@
 """Round 66: CLI commands fail in one clear line, refuse what they'd silently get wrong."""
 
+import re
 import shutil
 import sys
 
@@ -12,8 +13,18 @@ from ytviews.cli import app, main
 runner = CliRunner()
 
 
+class _Result:
+    """The CLI result with plain output: in CI typer colours and wraps its error panel, which
+    puts escape codes inside words like "--overwrite"."""
+
+    def __init__(self, result):
+        self.exit_code = result.exit_code
+        text = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+        self.output = " ".join(re.sub(r"[│╭╮╰╯─]", " ", text).split())
+
+
 def _run(*args):
-    return runner.invoke(app, [str(a) for a in args])
+    return _Result(runner.invoke(app, [str(a) for a in args], env={"COLUMNS": "200"}))
 
 
 def test_no_trained_model_is_one_line(tmp_path, monkeypatch, capsys):
