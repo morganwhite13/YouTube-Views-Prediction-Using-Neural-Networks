@@ -76,7 +76,7 @@ def test_calendar_with_a_real_model_and_cli(trained, tmp_path):
     src = tmp_path / "planned.csv"
     src.write_text("title,subscribers\nA video,1000\nAnother video,1000\n")
     out = tmp_path / "calendar.csv"
-    args = ["calendar", str(src), "--min-gap", "2", "--last-upload", "2030-01-01",
+    args = ["calendar", str(src), "--min-gap", "2", "--last-upload", "2020-01-01",
             "-m", str(trained[0]), "--out", str(out)]  # fmt: skip
     r = CliRunner().invoke(app, args)
     assert r.exit_code == 0, r.output

@@ -382,8 +382,9 @@ def calendar(
     Unlike :func:`schedule`, the gap between uploads is part of the prediction (the model's
     days-since-last-upload feature): each video is scored with the gap from the upload before it
     in the calendar, the first one with the gap from ``last_upload`` (the channel's latest
-    published video). Uploads are at least ``min_gap_days`` calendar days apart. The search is
-    exact (dynamic programming over which videos are placed and which video went out last, on
+    video; one already scheduled for later works too: the plan starts after it). Uploads,
+    that one included, are at least ``min_gap_days`` calendar days apart. The search is exact
+    (dynamic programming over which videos are placed and which video went out last, on
     which day), so every gap is measured between the two uploads' scheduled times; up to
     :data:`MAX_CALENDAR_VIDEOS` videos. Hours are each video's best hour on each day.
     """
@@ -430,6 +431,9 @@ def calendar(
         for e in range(nd):
             t = when(j, e)
             first = gap(t, last_upload) if last_upload is not None else video.days_since_last_upload
+            if last_upload is not None and (t.date() - last_upload.astimezone(t.tzinfo).date()
+                                            ).days < min_gap_days:  # fmt: skip
+                continue  # spaced from the channel's last (or already scheduled) upload too
             keys.append((j, e, -1, -1))
             inputs.append(replace(video, published_at=t, days_since_last_upload=first))
             for k in range(n):
@@ -446,11 +450,11 @@ def calendar(
     pair_score = np.full((n, nd, n, nd), -np.inf)  # [j, e, k, d]
     for (j, e, k, d), p in pred_of.items():
         if k < 0:
-            first_score[j, e] = np.log1p(p.median)
+            first_score[j, e] = p.median
         else:
-            pair_score[j, e, k, d] = np.log1p(p.median)
+            pair_score[j, e, k, d] = p.median
 
-    # 3. exact search over (videos placed, last day, last video): best total log views
+    # 3. exact search over (videos placed, last day, last video): most total views
     size = 1 << n
     best = np.full((size, nd, n), -np.inf)
     back = np.full((size, nd, n, 2), -1, dtype=np.int64)  # previous (day, video)

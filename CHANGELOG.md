@@ -401,6 +401,16 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   candidate whose held-out predictions are not numbers is never promoted, even when no
   videos are shared to compare on; a working candidate replaces a current model whose
   predictions are not numbers (it used to be kept, with "the retrained one did worse").
+- Upload calendar: it now maximises total views, as it says (it maximised their product,
+  which could pick a plan with fewer views), and keeps `--min-gap` from `--last-upload`
+  too; a last upload already scheduled for later is planned after instead of being scored
+  as a same-day gap.
+- Channel report and digest: today's subscriber count is the newest channel snapshot (a row
+  without a channel time could win); the "when to publish next" grid counts the days since
+  the last upload up to now, not to the last fetch; a channel with fewer uploads than twice
+  `top` no longer lists the same videos as both its biggest wins and misses.
+- `compare-channels` no longer says your channel "does as well as the others" when it could
+  not be scored against the model.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

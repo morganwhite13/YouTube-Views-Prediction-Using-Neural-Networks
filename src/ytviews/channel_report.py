@@ -164,16 +164,25 @@ def current_subscribers(rows: pd.DataFrame) -> float:
     # which for videos last refreshed long ago is an old one
     by = next((c for c in ("channel_fetched_at", "fetched_at") if c in known
                and known[c].notna().any()), None)  # fmt: skip
+    if by == "channel_fetched_at":  # rows with no channel time say nothing about "newest"
+        known = known.dropna(subset=[by])
     order = known.sort_values(by) if by else known
     return float(order[col].iloc[-1])
 
 
-def next_video(latest: pd.DataFrame) -> VideoInput:
+def next_video(latest: pd.DataFrame, now: datetime | None = None) -> VideoInput:
     """A typical next upload for a channel (``latest``: one row per video, oldest first): its
-    usual category and length, today's subscriber count and its recent uploads as context."""
+    usual category and length, today's subscriber count and its recent uploads as context.
+
+    The uploads' ages are as of ``now`` (default: the current time), the moment the
+    publish-time grid counts its wait from; ages at their last fetch would make a channel
+    refreshed a month ago look as if it had just uploaded.
+    """
     subs = current_subscribers(latest)
     recent = latest.tail(10)
-    ages = ((recent["fetched_at"] - recent["published_at"]).dt.total_seconds() / 86400).tolist()
+    at = pd.Timestamp(now or datetime.now(timezone.utc))
+    at = at if at.tzinfo else at.tz_localize("UTC")
+    ages = ((at - recent["published_at"]).dt.total_seconds() / 86400).clip(lower=0).tolist()
     return VideoInput(
         title=str(recent["title"].iloc[-1]),
         subscribers=None if pd.isna(subs) else float(subs),
@@ -372,11 +381,11 @@ def channel_report_html(
   {_terms_section(title_terms(table))}
   <section>
     <h2>Biggest wins</h2>
-    {_video_table(table.head(top))}
+    {_video_table(table.head(min(top, (len(table) + 1) // 2)))}
   </section>
   <section>
     <h2>Biggest misses</h2>
-    {_video_table(table.tail(top).iloc[::-1])}
+    {_video_table(table.tail(min(top, len(table) // 2)).iloc[::-1])}
   </section>
   <section>
     <h2>When to publish next</h2>

@@ -122,6 +122,8 @@ def style_hints(raw: pd.DataFrame, mine: str, others: list[str]) -> list[str]:
     """Where the channels that beat the model clearly more than ``mine`` differ from it in
     style (``raw``: metrics x channels, as numbers)."""
     vs = raw.loc["vs model (median)"].astype(float)
+    if pd.isna(vs[mine]):  # NaN > anything is False: it would read as "does as well"
+        return [f"{mine} couldn't be scored against the model (no recent uploads to compare)."]
     leaders = [n for n in others if vs[n] > vs[mine] * 1.1]
     if not leaders:
         return [f"{mine} does as well as or better than the others against the model."]

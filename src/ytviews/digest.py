@@ -213,7 +213,9 @@ def weekly_digest(
         out.append("")
 
     out += ["## Try next", ""]
-    grid = predictor.publish_times(next_video(latest), timezone_name, start=end.to_pydatetime())
+    grid = predictor.publish_times(
+        next_video(latest, now=end.to_pydatetime()), timezone_name, start=end.to_pydatetime()
+    )
     slots = grid.sort_values("median", ascending=False).head(3)
     when = ", ".join(f"{r.weekday} {r.hour:02d}:00" for r in slots.itertuples())
     best = _fmt(slots["median"].iloc[0])
