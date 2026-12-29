@@ -112,6 +112,15 @@ def _chunks(items: list[str], size: int) -> Iterator[list[str]]:
         yield items[i : i + size]
 
 
+def http_status(exc: BaseException) -> int | None:
+    """The HTTP status of an API error (googleapiclient's HttpError), else None."""
+    status = getattr(getattr(exc, "resp", None), "status", None)
+    try:
+        return int(status) if status is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
 class YouTubeClient:
     """Minimal YouTube Data API client.
 
@@ -158,7 +167,9 @@ class YouTubeClient:
                 self.quota_used += cost
                 return response
             except Exception as exc:  # googleapiclient.errors.HttpError, socket errors, ...
-                status = getattr(getattr(exc, "resp", None), "status", None)
+                status = http_status(exc)
+                if status is not None:  # it reached YouTube, which charges failed requests too
+                    self.quota_used += cost
                 text = str(getattr(exc, "content", b"") or exc)
                 if status == 403 and ("quotaExceeded" in text or "dailyLimitExceeded" in text):
                     raise QuotaExceeded("YouTube API daily quota exhausted.") from exc
@@ -178,6 +189,11 @@ class YouTubeClient:
                 retriable = rate_limited or network or status in (429, 500, 502, 503, 504)
                 if not retriable or attempt == self.max_retries:
                     raise
+                if self.quota_used + cost > self.quota_budget:
+                    raise QuotaExceeded(
+                        f"Local quota budget of {self.quota_budget} units reached while retrying "
+                        f"({self.quota_used} used)."
+                    ) from exc
                 time.sleep(delay)
                 delay *= 2
         raise AssertionError("unreachable")
@@ -262,7 +278,7 @@ class YouTubeClient:
         *,
         category_id: str | None = None,
         max_results: int = 50,
-        language: str = "en",
+        language: str | None = "en",
         region: str | None = None,
     ) -> list[str]:
         """Discover up to ``max_results`` channels via video search (expensive: 100 units per
@@ -272,9 +288,10 @@ class YouTubeClient:
             "part": "snippet",
             "type": "video",
             "maxResults": 50,
-            "relevanceLanguage": language,
             "safeSearch": "moderate",
         }
+        if language:  # None or "": any language
+            kwargs["relevanceLanguage"] = language
         if query:
             kwargs["q"] = query
         if category_id:

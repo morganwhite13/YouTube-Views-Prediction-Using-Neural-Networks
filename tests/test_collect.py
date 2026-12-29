@@ -44,7 +44,9 @@ def test_search_discovers_channels_and_collects_their_uploads(fake_youtube, tmp_
 def test_a_broken_channel_is_skipped_but_running_out_of_quota_stops(fake_youtube, tmp_path):
     def upload_ids(playlist, n):
         if playlist == "UUbad":
-            raise RuntimeError("playlist not found")  # deleted or private uploads
+            exc = RuntimeError("playlist not found")  # deleted or private uploads: an API 404
+            exc.resp = type("R", (), {"status": 404})()
+            raise exc
         return ["v001", "v002"]
 
     with VideoStore(tmp_path / "d.db") as store:

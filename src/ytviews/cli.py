@@ -109,6 +109,7 @@ def collect(
                     regions=region or ["US"],
                     category_ids=[category],
                     max_videos_per_channel=videos_per_channel,
+                    skip_fresh_days=skip_fresh_days,
                     **filters,
                 )
             if query:
@@ -118,6 +119,7 @@ def collect(
                     query,
                     category_id=category,
                     max_videos_per_channel=videos_per_channel,
+                    skip_fresh_days=skip_fresh_days,
                     **filters,
                 )
         except QuotaExceeded as exc:

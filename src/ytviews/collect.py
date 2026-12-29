@@ -21,7 +21,7 @@ from typing import Any
 
 from .store import VideoStore
 from .youtube import MAX_IDS_PER_CALL as BATCH
-from .youtube import QuotaExceeded, YouTubeClient, utcnow_iso
+from .youtube import QuotaExceeded, YouTubeClient, http_status, utcnow_iso
 
 log = logging.getLogger(__name__)
 
@@ -89,7 +89,12 @@ def collect_channels(
             videos = _filtered(client.videos(ids), **filters)
         except QuotaExceeded:
             raise
-        except Exception as exc:  # a deleted/private playlist should not abort the whole run
+        except Exception as exc:
+            # an API error for this channel (deleted or private playlist, a server error that
+            # outlasted the retries) skips it; a network failure or a bug stops the run rather
+            # than being logged once per channel behind a "success"
+            if http_status(exc) is None:
+                raise
             log.warning("Skipping channel %s: %s", ch["channel_id"], exc)
             continue
         total += store.upsert_videos(videos, source=source)
@@ -138,14 +143,35 @@ def collect_trending(
     """
     total = 0
     channel_ids: list[str] = []
-    for region in regions:
-        for cat in category_ids:
-            vids = _filtered(
-                client.trending(region=region, category_id=cat, max_videos=max_videos), **filters
-            )
-            total += store.upsert_videos(vids, source=f"trending:{region}:{cat or 'all'}")
-            channel_ids += [v["channel_id"] for v in vids]
+    stopped: QuotaExceeded | None = None
+    try:
+        for region in regions:
+            for cat in category_ids:
+                try:
+                    found = client.trending(region=region, category_id=cat, max_videos=max_videos)
+                except QuotaExceeded:
+                    raise
+                except Exception as exc:
+                    # a category with no chart in a region, or an unknown region code: skip
+                    # this pair, keep the rest
+                    if http_status(exc) is None:
+                        raise
+                    log.warning("Skipping trending %s/%s: %s", region, cat or "all", exc)
+                    continue
+                vids = _filtered(found, **filters)
+                total += store.upsert_videos(vids, source=f"trending:{region}:{cat or 'all'}")
+                channel_ids += [v["channel_id"] for v in vids]
+    except QuotaExceeded as exc:  # still sample the channels already found, as far as it goes
+        stopped = exc
     channel_ids = list(dict.fromkeys(channel_ids))
+    if stopped is not None:
+        if expand_channels and channel_ids:
+            collect_channels(
+                client, store, channel_ids, max_videos_per_channel=max_videos_per_channel,
+                source="trending-channel", progress=progress, skip_fresh_days=skip_fresh_days,
+                **filters,
+            )  # fmt: skip
+        raise stopped
     if expand_channels:
         total += collect_channels(
             client,
@@ -171,18 +197,27 @@ def collect_search(
     channels_per_query: int = 25,
     max_videos_per_channel: int = 30,
     progress: Callable[[str], None] | None = None,
+    skip_fresh_days: float = 0,
     **filters: Any,
 ) -> int:
-    """Discover channels through search queries, then sample their uploads."""
-    channel_ids: list[str] = []
+    """Discover channels through search queries, then sample their uploads.
+
+    Each query's channels are sampled before the next query's search, so running out of
+    quota keeps what the searches already paid for (100 units a page).
+    """
+    total, seen = 0, set()
     for q in queries:
-        channel_ids += client.search_channel_ids(
-            q, category_id=category_id, max_results=channels_per_query
-        )
-    return collect_channels(
-        client, store, dict.fromkeys(channel_ids), max_videos_per_channel=max_videos_per_channel,
-        source="search", progress=progress, **filters,
-    )  # fmt: skip
+        found = client.search_channel_ids(
+            q, category_id=category_id, max_results=channels_per_query,
+            language=filters.get("language", "en"),  # as keep_video defaults
+        )  # fmt: skip
+        new = [c for c in dict.fromkeys(found) if c not in seen]
+        seen.update(new)
+        total += collect_channels(
+            client, store, new, max_videos_per_channel=max_videos_per_channel,
+            source="search", progress=progress, skip_fresh_days=skip_fresh_days, **filters,
+        )  # fmt: skip
+    return total
 
 
 def refresh(client: YouTubeClient, store: VideoStore, include_channels: bool = True) -> int:

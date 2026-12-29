@@ -361,6 +361,12 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   stored earlier are ignored, so they no longer blank a video's subscribers. Opening a
   database no longer writes to it, so read-only files and reads during a collection work.
   A missing snapshot time is refused instead of stored as "NaT" (which hid the video).
+- Collection: `--skip-fresh-days` now applies to `--trending` and `--query` runs too; failed
+  API calls count toward `--quota-budget` (YouTube charges them); running out part-way
+  through searches or trending regions still samples the channels already found; one bad
+  trending region or category is skipped instead of ending the run; searches ask for the
+  `--language` being kept (they always asked for English); and a network outage stops the run
+  instead of being logged once per channel behind a "success".
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
