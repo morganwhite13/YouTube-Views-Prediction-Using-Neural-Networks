@@ -696,7 +696,7 @@ class FeatureBuilder:
         y = log_views(df[getattr(self, "target", "views")].to_numpy(float))
         known = np.isfinite(y)  # hidden like/comment counts
         x = ((filled - self.means_) / self.stds_).to_numpy()
-        residual = np.zeros_like(y)
+        residual = np.full_like(y, np.nan)  # unknown stays unknown: fine-tuning skips it
         residual[known] = y[known] - Ridge(alpha=1.0).fit(x[known], y[known]).predict(x[known])
         return residual
 

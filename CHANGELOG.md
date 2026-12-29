@@ -420,6 +420,9 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   seed, target, snapshots), and `train --config` warns when any differ: `train --split
   channel --seed 7` on a config tuned with seed 42 used to test, silently, on channels the
   tuning was scored on.
+- `--encoder sbert-ft` with a likes or comments target fine-tunes only on videos whose count
+  is public; hidden counts were trained toward "an average title", pulling real titles'
+  embeddings toward the mean.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

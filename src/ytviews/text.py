@@ -180,10 +180,13 @@ class FineTunedSentenceEncoder(SentenceTransformerEncoder):
 
         model = self._base()
         self._dim = int(model.get_sentence_embedding_dimension())
-        if targets is None or len(texts) < 2:
+        y = None if targets is None else np.asarray(targets, dtype=np.float32)
+        if y is not None:  # hidden counts (NaN) say nothing: train on the known ones only
+            known = np.isfinite(y)
+            texts, y = [t for t, k in zip(texts, known, strict=True) if k], y[known]
+        if y is None or len(texts) < 2:
             self._tuned = model.eval()
             return self
-        y = np.asarray(targets, dtype=np.float32)
         y = (y - y.mean()) / (y.std() or 1.0)
         torch.manual_seed(self.seed)
         head = torch.nn.Linear(self._dim, 1)
