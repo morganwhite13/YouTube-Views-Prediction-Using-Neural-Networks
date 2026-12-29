@@ -875,8 +875,11 @@ def plan(
         from .store import VideoStore
 
         with VideoStore(db) as store:
-            plan_id = record_plan(store, result, predictor=p, channel_id=channel_id,
-                                  model=str(model))  # fmt: skip
+            try:
+                plan_id = record_plan(store, result, predictor=p, channel_id=channel_id,
+                                      model=str(model))  # fmt: skip
+            except ValueError as exc:  # a likes/comments model
+                raise typer.BadParameter(str(exc)) from exc
         if not as_json:
             typer.echo(f"Recorded as plan {plan_id}; `ytviews plans --review` once it is out.")
     if as_json:

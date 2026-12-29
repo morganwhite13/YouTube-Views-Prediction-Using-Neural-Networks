@@ -386,6 +386,16 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   `--channel-id` no longer pairs your numbers with the API's upload ages. A model swap that
   fails part-way puts the old model back, and `doctor` reports a model folder without its
   network instead of calling it fine (or crashing on a partial `meta.json`).
+- Web app: the "Also ask Claude" toggles only appear when the server sets
+  `YTVIEWS_ALLOW_LLM=1`, as in the API (any visitor could run up paid calls); 0 subscribers
+  means a brand-new channel, not "unknown"; titles with `$`, `*` or `_` are shown as typed
+  in the plan and in messages (they rendered as maths or formatting); plans name thumbnails
+  as uploaded, not by their temporary files; an unreadable upload is refused instead of being
+  scored as no thumbnail; a stale plan no longer draws the current model's curve or saves the
+  current form under its title; a hand-edited draft with an infinite or huge number loads
+  with the default instead of breaking the session.
+- `plan --record` refuses a plan from a likes or comments model (its review would compare
+  real views with predicted likes).
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import math
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -46,6 +48,15 @@ def _key(video: VideoInput) -> str:
     return video.to_json()
 
 
+def _md(text: str) -> str:
+    """Text shown through Markdown as typed: "$1 vs $10,000" isn't LaTeX, "*" isn't bold."""
+    return re.sub(r"([\\`*_{}\[\]()#+\-.!$|<>~])", r"\\\1", text)
+
+
+# Claude suggestions cost money per call: off unless the server allows them, as in the API
+ALLOW_LLM = os.environ.get("YTVIEWS_ALLOW_LLM", "").lower() in ("1", "true", "yes")
+
+
 @st.cache_data(show_spinner=False, max_entries=512, ttl=600)
 def run(model_key: str, method: str, video_key: str, *args):
     """Cached model call: changing one control only recomputes what depends on it."""
@@ -74,7 +85,11 @@ def _draft_value(k: str, value, default):
     except (TypeError, ValueError, OverflowError):
         return default
     lo, hi = DRAFT_BOUNDS.get(k, (None, None))
-    if isinstance(v, float) and v != v:  # NaN
+    if isinstance(v, float) and not math.isfinite(v):  # NaN, inf: the widget would raise
+        return default
+    if (
+        isinstance(v, int | float) and abs(v) > 2**53 - 1
+    ):  # beyond what the browser's number widget can hold
         return default
     if lo is not None and v < lo or hi is not None and v > hi:
         return default
@@ -155,7 +170,7 @@ with st.sidebar:
             st.rerun()
     draft_name = st.text_input("Save the form as", placeholder="defaults to the title")
     if st.button("Save draft", width="stretch"):
-        st.toast(f'Saved "{save_draft(draft_name, _draft_fields())}"')
+        st.toast(f'Saved "{_md(save_draft(draft_name, _draft_fields()))}"')
         st.rerun()
 
 st.title("📈 How many views will this video get?")
@@ -176,12 +191,31 @@ with col2:
     days = st.slider("Views after N days", 1, 365, key="days")
     thumb_file = st.file_uploader("Thumbnail (optional)", type=["jpg", "jpeg", "png", "webp"])
 
+# temp file -> the name the user uploaded it as, for plans and reports
+UPLOAD_NAMES: dict[str, str] = st.session_state.setdefault("upload_names", {})
+
+
+def _readable(path: Path, name: str) -> bool:
+    """An unreadable upload (HEIC renamed .jpg, a truncated file) would quietly be scored as
+    no thumbnail, or crash the edits; say so instead."""
+    from ytviews.images import _open
+
+    if _open(path) is None:
+        st.error(f"{name} isn't a readable image (JPEG, PNG or WebP); it was left out.")
+        return False
+    return True
+
+
 thumb_path = None
 if thumb_file is not None:
     thumb_path = Path(tempfile.gettempdir()) / f"ytviews_thumb_{thumb_file.file_id}"
     thumb_path.write_bytes(thumb_file.getvalue())
-    with col2:
-        st.image(thumb_file, width=200)
+    if _readable(thumb_path, thumb_file.name):
+        UPLOAD_NAMES[str(thumb_path)] = thumb_file.name
+        with col2:
+            st.image(thumb_file, width=200)
+    else:
+        thumb_path = None
 
 base = VideoInput(
     title=title,
@@ -190,7 +224,7 @@ base = VideoInput(
     category_id=category,
     duration_s=minutes * 60 if minutes else None,
     age_days=float(days),
-    subscribers=float(subscribers) or None,
+    subscribers=float(subscribers),  # 0 is a brand-new channel, not "unknown"
     channel_video_count=float(video_count) or None,
     recent_video_views=recent,
     thumbnail_path=str(thumb_path) if thumb_path else None,
@@ -218,7 +252,9 @@ def _save_uploads(files, prefix: str) -> list[str]:
     for f in files or []:
         path = Path(tempfile.gettempdir()) / f"{prefix}_{f.file_id}"
         path.write_bytes(f.getvalue())
-        paths.append(str(path))
+        if _readable(path, f.name):
+            UPLOAD_NAMES[str(path)] = f.name
+            paths.append(str(path))
     return paths
 
 
@@ -248,7 +284,7 @@ with plan_tab:
             if predictor.features.uses_thumbnails
             else []
         )
-        plan_llm = st.toggle(
+        plan_llm = ALLOW_LLM and st.toggle(
             "Also ask Claude for titles",
             value=False,
             key="plan_llm",
@@ -268,7 +304,8 @@ with plan_tab:
             )  # fmt: skip
             st.session_state["plan_for"] = plan_inputs
     plan = st.session_state.get("plan")
-    if plan is not None and st.session_state.get("plan_for") != plan_inputs:
+    stale = plan is not None and st.session_state.get("plan_for") != plan_inputs
+    if stale:
         st.info("The form changed since this plan was made; make a new plan to update it.")
     if plan is not None:
         st.markdown("#### 1. The result")
@@ -278,22 +315,24 @@ with plan_tab:
         m3.metric("Uplift", f"{plan.uplift:.2f}x")
         explain_range(plan.best_prediction)
         st.markdown("#### 2. What to change")
-        st.markdown("\n".join(f"1. {c}" for c in plan.changes()))
+        st.markdown("\n".join(f"1. {_md(c)}" for c in plan.changes(names=UPLOAD_NAMES)))
         if plan.best.thumbnail_path and plan.best.thumbnail_path != plan.draft.thumbnail_path:
             st.image(plan.best.thumbnail_path, width=320)
-        st.markdown("#### 3. What to expect")
-        growth = predictor.trajectory(plan.best).set_index("days")
-        st.line_chart(growth[["low", "median", "high"]], y_label=f"cumulative {unit}",
-                      x_label="days", color=["#9db9e3", "#1f4e9c", "#9db9e3"])  # fmt: skip
+        if not stale:  # the curve and the draft come from the current model and form
+            st.markdown("#### 3. What to expect")
+            growth = predictor.trajectory(plan.best).set_index("days")
+            st.line_chart(growth[["low", "median", "high"]], y_label=f"cumulative {unit}",
+                          x_label="days", color=["#9db9e3", "#1f4e9c", "#9db9e3"])  # fmt: skip
         st.markdown("#### 4. Keep it")
         k1, k2 = st.columns(2)
         k1.download_button(
-            "Download the plan (HTML)", plan_html(plan), file_name="video-plan.html",
-            mime="text/html", width="stretch",
+            "Download the plan (HTML)", plan_html(plan, names=UPLOAD_NAMES),
+            file_name="video-plan.html", mime="text/html", width="stretch",
         )  # fmt: skip
-        if k2.button("Save the best version as a draft", width="stretch"):
+        if not stale and k2.button("Save the best version as a draft", width="stretch"):
             fields = _draft_fields() | {"title": plan.best.title}
-            st.toast(f'Saved "{save_draft(plan.best.title, fields, suffix=" (plan)")}"')
+            name = save_draft(plan.best.title, fields, suffix=" (plan)")
+            st.toast(f'Saved "{_md(name)}"')
 
 
 with predict_tab:
@@ -432,7 +471,7 @@ with suggest_tab:
         "Rewrites of your title using common YouTube patterns, ranked by the model. "
         "Check that the winner is still an honest description of the video."
     )
-    use_llm = st.toggle(
+    use_llm = ALLOW_LLM and st.toggle(
         "Also ask Claude for ideas",
         value=False,
         help="Needs ANTHROPIC_API_KEY on the server; each click is a paid API call.",

@@ -73,12 +73,14 @@ class Plan:
     def top_slots(self) -> pd.DataFrame:
         return self.slots.sort_values("median", ascending=False).head(5)
 
-    def changes(self) -> list[str]:
+    def changes(self, names: dict[str, str] | None = None) -> list[str]:
+        """What to change, in words; ``names`` maps thumbnail paths to the names the user
+        knows them by (uploads are saved under temporary names)."""
         out = []
         if self.best.title != self.draft.title:
             out.append(f'Use the title "{self.best.title}"')
         if self.best.thumbnail_path and self.best.thumbnail_path != self.draft.thumbnail_path:
-            out.append(f"Use the thumbnail {Path(self.best.thumbnail_path).name}")
+            out.append(f"Use the thumbnail {_display(self.best.thumbnail_path, names)}")
         if self.best.published_at is not None and self.best.published_at != self.draft.published_at:
             local = self.best.published_at
             out.append(f"Publish on {local:%A %d %b} at {local:%H:%M} ({self.timezone})")
@@ -165,7 +167,7 @@ def make_plan(
 # --------------------------------------------------------------------------- HTML
 
 
-def _thumb_tag(path: str | None) -> str:
+def _thumb_tag(path: str | None, names: dict[str, str] | None = None) -> str:
     if not path:
         return ""
     p = Path(path)
@@ -177,7 +179,7 @@ def _thumb_tag(path: str | None) -> str:
         return ""
     mime = "image/png" if data[:4] == b"\x89PNG" else "image/jpeg"
     return (
-        f'<img alt="{html.escape(p.name)}" src="data:{mime};base64,'
+        f'<img alt="{html.escape(_display(path, names))}" src="data:{mime};base64,'
         f'{base64.b64encode(data).decode()}" style="width:100%;max-width:320px;'
         'border-radius:6px;display:block">'
     )
@@ -196,14 +198,18 @@ td.t { white-space: normal; text-align: left; min-width: 200px; }
 """
 
 
-def plan_html(plan: Plan) -> str:
+def _display(path: str, names: dict[str, str] | None) -> str:
+    return (names or {}).get(str(path)) or Path(path).name
+
+
+def plan_html(plan: Plan, names: dict[str, str] | None = None) -> str:
     unit = plan.target
     d, b = plan.draft_prediction, plan.best_prediction
 
     def card(label: str, video: VideoInput, pred: Prediction, cls: str = "") -> str:
         return (
             f'<div class="card {cls}"><span class="eyebrow">{label}</span>'
-            f"{_thumb_tag(video.thumbnail_path)}"
+            f"{_thumb_tag(video.thumbnail_path, names)}"
             f"<strong>{html.escape(video.title)}</strong>"
             f'<span class="big">~{_fmt_views(pred.median)}</span>'
             f'<span class="sub">{unit} after {video.age_days:g} days · range '
@@ -222,7 +228,7 @@ def plan_html(plan: Plan) -> str:
     thumbs = ""
     if plan.thumbnails is not None:
         rows = "".join(
-            f'<tr><td class="t">{html.escape(Path(r.thumbnail).name)}</td>'
+            f'<tr><td class="t">{html.escape(_display(r.thumbnail, names))}</td>'
             f"<td>{_fmt_views(r.median)}</td><td>{r.vs_best:.0%}</td></tr>"
             for r in plan.thumbnails.itertuples()
         )
@@ -235,7 +241,7 @@ def plan_html(plan: Plan) -> str:
         f"<tr><td>{r.weekday}</td><td>{r.hour:02d}:00</td><td>{_fmt_views(r.median)}</td></tr>"
         for r in plan.top_slots.itertuples()
     )
-    changes = "".join(f"<li>{html.escape(c)}</li>" for c in plan.changes())
+    changes = "".join(f"<li>{html.escape(c)}</li>" for c in plan.changes(names))
     levers = plan.uplift_by_lever()
     lever_rows = "".join(
         f"<tr><td>{html.escape(r.lever)}</td><td>×{r.factor:.2f}</td><td>"
@@ -557,6 +563,11 @@ def record_plan(
     With ``predictor`` the plan's whole predicted trajectory is stored too, and reviews use it
     instead of re-predicting with whatever model is current.
     """
+    if plan.target != "views":  # reviews compare real views with the predicted range
+        raise ValueError(
+            f"only plans for views can be recorded (this one predicts {plan.target}); make it "
+            "with a views model"
+        )
     p = plan.best_prediction
     best = plan.best
     if best.thumbnail_path:  # a review may run from another folder
