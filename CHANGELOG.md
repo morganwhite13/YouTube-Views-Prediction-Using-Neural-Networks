@@ -474,6 +474,10 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   (`... Challenge Challenge`); "daily" inside a topic (`Cheap Daily Vitamins`) no longer cuts
   it short. A drafts file that can't be read or decoded is a clear message in the app, naming
   the file, instead of a traceback on every save (the file is still never replaced).
+- Thumbnails: face, CLIP and OCR features are computed from the very bytes their cache key
+  hashes, so a thumbnail re-downloaded mid-run is never cached under another image's key;
+  when OCR fails on a readable thumbnail its text counts as unknown (the thumbnail as
+  missing) rather than "no text", and it is tried once per run instead of once per row.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

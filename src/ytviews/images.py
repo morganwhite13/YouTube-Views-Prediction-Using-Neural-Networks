@@ -52,6 +52,23 @@ def _open(path: Any):
         return None
 
 
+def _open_hashed(item: tuple[Any, str]):
+    """``(path, key)``: the image decoded from the very bytes ``key`` hashes, or None (as
+    :func:`_open`) when the file can't be read or has changed since it was hashed, so
+    features are never cached under another file's key."""
+    import hashlib
+    import io
+
+    path, key = item
+    try:
+        data = Path(path).read_bytes()
+    except (OSError, ValueError, TypeError):
+        return None
+    if hashlib.sha1(data).hexdigest() != key:
+        return None  # replaced mid-run: NaN now (not cached), encoded afresh next time
+    return _open(io.BytesIO(data))
+
+
 # A training run transforms the same thumbnails many times (splits, augmented copies, the blend
 # choice, the refit, every tuning trial): decoding each again was over 40% of a training run.
 # Statistics are remembered per file, keyed by path, modification time and size, so an edited
@@ -236,7 +253,7 @@ class ImageStatsEncoder:
             def encode(batch: list[Any]) -> np.ndarray:
                 # an image that can't be decoded now (replaced by a truncated download since
                 # its statistics were read) is NaN, as in CLIP: never cached as "no faces"
-                images = [_open(p) for p in batch]
+                images = [_open_hashed(item) for item in batch]
                 return np.stack([
                     face_stats(img) if img is not None else np.full(FACE_DIM, np.nan, np.float32)
                     for img in images
@@ -244,8 +261,8 @@ class ImageStatsEncoder:
 
             if present:
                 faces = cached_encode(
-                    FACE_CACHE_NAMESPACE, [keys[i] for i in present], [paths[i] for i in present],
-                    encode, FACE_DIM,
+                    FACE_CACHE_NAMESPACE, [keys[i] for i in present],
+                    [(paths[i], keys[i]) for i in present], encode, FACE_DIM,
                 )  # fmt: skip
                 bad = ~np.isfinite(faces).all(axis=1)
                 faces[bad] = 0.0
@@ -297,7 +314,7 @@ class ClipImageEncoder:
         idx = [i for i, k in enumerate(keys) if k is not None]
 
         def encode(batch: list[Any]) -> np.ndarray:
-            images = [_open(p) for p in batch]
+            images = [_open_hashed(item) for item in batch]
             rows = np.full((len(batch), self.output_dim), np.nan, dtype=np.float32)
             ok = [j for j, img in enumerate(images) if img is not None]  # NaN = unreadable
             if ok:
@@ -309,7 +326,7 @@ class ClipImageEncoder:
 
         if idx:
             emb = cached_encode(
-                self.model_name, [keys[i] for i in idx], [paths[i] for i in idx], encode,
+                self.model_name, [keys[i] for i in idx], [(paths[i], keys[i]) for i in idx], encode,
                 self.output_dim,
             )  # fmt: skip
             good = np.isfinite(emb).all(axis=1)

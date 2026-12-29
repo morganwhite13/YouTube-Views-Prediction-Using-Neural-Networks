@@ -65,8 +65,13 @@ def words(text: str) -> list[str]:
     return [w for w in _WORD_RE.findall(text.casefold()) if w.strip("_'")]
 
 
+FAILED = {"failed": True}  # the engine failed on a readable image: unknown, not "no text"
+_FAILED_DIGESTS: set[str] = set()  # this run's failures, not retried (nor logged) per row
+
+
 def read_thumbnail(path: str | Path) -> dict[str, Any] | None:
-    """``{"text", "area"}`` for an image file (cached by content), or None if unreadable."""
+    """``{"text", "area"}`` for an image file (cached by content), None if unreadable, or
+    :data:`FAILED` when OCR itself failed on it."""
     if no_path(path):
         return None
     try:
@@ -74,16 +79,20 @@ def read_thumbnail(path: str | Path) -> dict[str, Any] | None:
     except (OSError, TypeError, ValueError):
         return None
     digest = hashlib.sha1(data).hexdigest()
+    if digest in _FAILED_DIGESTS:
+        return FAILED
     cache = cache_dir() / "ocr" / CACHE_VERSION / f"{digest}.json" if enabled() else None
     if cache is not None:
         try:
             return json.loads(cache.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             pass
+    import io
+
     from PIL import Image
 
-    try:
-        with Image.open(path) as im:
+    try:  # the bytes that were hashed: a file replaced since then can't be cached under them
+        with Image.open(io.BytesIO(data)) as im:
             img = im.convert("RGB")
     except (OSError, ValueError, Image.DecompressionBombError):  # as images._open: unreadable
         return None
@@ -101,7 +110,8 @@ def read_thumbnail(path: str | Path) -> dict[str, Any] | None:
             texts.append(str(text))
     except Exception as exc:  # noqa: BLE001 - one odd image mustn't stop a whole training run
         log.warning("OCR failed on %s (%s); treating it as unreadable", path, exc)
-        return None
+        _FAILED_DIGESTS.add(digest)
+        return FAILED
     result = {"text": " ".join(texts), "area": min(area / (img.width * img.height), 1.0)}
     if cache is not None:
         try:
@@ -114,9 +124,18 @@ def read_thumbnail(path: str | Path) -> dict[str, Any] | None:
 
 def ocr_features(paths: Sequence[Any], titles: Sequence[str]) -> np.ndarray:
     """``(n, OCR_DIM)`` features; rows without a readable thumbnail are all zero."""
+    return _ocr_features(paths, titles)[0]
+
+
+def _ocr_features(paths: Sequence[Any], titles: Sequence[str]) -> tuple[np.ndarray, np.ndarray]:
+    """The features, and which rows OCR failed on (their text is unknown, not absent)."""
     out = np.zeros((len(paths), OCR_DIM), dtype=np.float32)
+    failed = np.zeros(len(paths), dtype=bool)
     for i, (path, title) in enumerate(zip(paths, titles, strict=True)):
         read = read_thumbnail(path)  # None for a missing path (None, NaN, pd.NA) too
+        if read is FAILED:
+            failed[i] = True
+            continue
         if read is None:
             continue
         found = words(read["text"])
@@ -127,7 +146,7 @@ def ocr_features(paths: Sequence[Any], titles: Sequence[str]) -> np.ndarray:
             float(bool(found)),
             sum(w in in_title for w in found) / len(found) if found else 0.0,
         ]
-    return out
+    return out, failed
 
 
 class OcrImageEncoder:
@@ -155,6 +174,7 @@ class OcrImageEncoder:
         self, paths: Sequence[Any], titles: Sequence[str] | None = None
     ) -> tuple[np.ndarray, np.ndarray]:
         emb, missing = self.base.transform(paths)
-        extra = ocr_features(paths, titles if titles is not None else [""] * len(paths))
+        extra, failed = _ocr_features(paths, titles if titles is not None else [""] * len(paths))
+        missing = missing | failed  # an unread thumbnail's text is unknown: as a missing one
         extra[missing] = 0.0
         return np.concatenate([emb, extra], axis=1), missing
