@@ -53,14 +53,25 @@ def test_drafts_with_huge_or_infinite_numbers_load_with_defaults(trained, monkey
 
 
 def test_a_title_with_dollar_signs_is_shown_as_typed(trained, monkeypatch):
+    import re
+
+    from ytviews import planner
+
+    title = "$1 vs $10,000 Minecraft Build"
+    real = planner.make_plan
+
+    def plan_that_picks_it(predictor, video, **kw):  # whichever title the model would pick
+        plan = real(predictor, video, **kw)
+        plan.best = plan.best.__class__(**{**plan.best.__dict__, "title": title})
+        return plan
+
+    monkeypatch.setattr(planner, "make_plan", plan_that_picks_it)
     at = _app(trained, monkeypatch)
-    at.text_input(key="title").set_value("Cheap build").run()
-    at.text_area(key="pt").set_value("$1 vs $10,000 Minecraft Build").run()
     next(b for b in at.button if b.label == "Make a plan").click().run()
     assert not at.exception
-    shown = " ".join(m.value for m in at.markdown)
-    if "Use the title" in shown:
-        assert r"\$1 vs \$10,000" in shown
+    line = next(m.value for m in at.markdown if "Use the title" in m.value)
+    assert not re.search(r"(?<!\\)\$", line)  # every $ escaped: not read as maths
+    assert "10,000 Minecraft Build" in line
 
 
 def test_plans_name_thumbnails_as_uploaded(trained, tmp_path):
