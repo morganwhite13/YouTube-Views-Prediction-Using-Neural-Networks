@@ -146,12 +146,16 @@ class VideoInput:
     # False: they're the channel's uploads now, with ages as of now, and any that came after
     # ``published_at`` are left out.
     history_as_of_publish: bool = False
+    # When the channel numbers and ``recent_video_*`` ages were measured (default: now). A
+    # grid of publish slots from an older snapshot (the weekly digest) counts from it.
+    as_of: datetime | None = None
 
     def to_json(self) -> str:
         """Stable JSON form (used as a cache key); ``from_json`` restores it exactly."""
         fields = asdict(self)
-        if fields["published_at"] is not None:
-            fields["published_at"] = fields["published_at"].isoformat()
+        for key in ("published_at", "as_of"):
+            if fields[key] is not None:
+                fields[key] = fields[key].isoformat()
         return json.dumps(fields, sort_keys=True)
 
     @classmethod
@@ -160,20 +164,49 @@ class VideoInput:
         newer version (recorded plans) still loads."""
         known = {f.name for f in dataclass_fields(cls)}
         fields = {k: v for k, v in json.loads(text).items() if k in known}
-        if fields.get("published_at"):
-            fields["published_at"] = datetime.fromisoformat(fields["published_at"])
+        for key in ("published_at", "as_of"):
+            if fields.get(key):
+                fields[key] = datetime.fromisoformat(fields[key])
         return cls(**fields)
 
+    def _now(self) -> datetime:
+        now = self.as_of or datetime.now(timezone.utc)
+        return now if now.tzinfo else now.replace(tzinfo=timezone.utc)
+
     def to_row(self) -> dict[str, Any]:
-        now = datetime.now(timezone.utc)  # read once: gap and count compare against the same time
+        views, ages = self.recent_video_views or [], self.recent_video_age_days or []
+        if views and ages and len(views) != len(ages):
+            raise ValueError(
+                f"recent_video_age_days has {len(ages)} values but recent_video_views has "
+                f"{len(views)}: give one age per upload"
+            )
+        now = self._now()  # read once: gap and count compare against the same time
         published = self.published_at or now
         if published.tzinfo is None:
             published = published.replace(tzinfo=timezone.utc)
         # Training data is in UTC, so hour/weekday features must be computed in UTC too.
         published = published.astimezone(timezone.utc)
+        wait = 0.0 if self.history_as_of_publish else (published - now).total_seconds() / 86400
+        count, total = self.channel_video_count, self.channel_total_views
+        planned = published >= now
+        # denominators: count - 1 when the count includes the video and total excludes it
+        others = 1.0 if planned else 0.0
+        if count is not None:
+            # Training counts the video itself (features._video_count_at_publish); a planned
+            # video isn't in the channel's count yet, so it is added here.
+            count = float(count) + planned
+            if total is not None and not planned and not self.history_as_of_publish and ages:
+                # A video already out: as in training, the count and total views are as of
+                # its publishing (later uploads left out) and its own views aren't "others"
+                v, a = np.asarray(views, float), np.asarray(ages, float) + wait
+                later, own = a < -SAME_UPLOAD_DAYS, np.abs(a) <= SAME_UPLOAD_DAYS
+                count -= float(later.sum())
+                total = float(total) - float(v[later].sum()) - float(v[own].sum())
+                others = 1.0 if own.any() else 0.0  # its own views unknown: still in total
+        # others' views / others (count includes the video itself); 0 views is a real 0
         avg = (
-            self.channel_total_views / self.channel_video_count
-            if self.channel_total_views and self.channel_video_count
+            max(float(total), 0.0) / (count - others)
+            if total is not None and count is not None and count - others > 0
             else np.nan
         )
         row = {
@@ -187,9 +220,7 @@ class VideoInput:
             "subscribers": np.nan if self.subscribers is None else float(self.subscribers),
             # Training counts the video itself (features._video_count_at_publish); a planned
             # video isn't in the channel's count yet, so it is added here.
-            "channel_video_count": np.nan
-            if self.channel_video_count is None
-            else float(self.channel_video_count) + (published >= now),
+            "channel_video_count": np.nan if count is None else count,
             "channel_avg_views": avg,
             "caption": float(self.caption),
             "definition": "hd" if self.hd else "sd",
@@ -197,9 +228,10 @@ class VideoInput:
             "default_language": self.language or "",
             "is_short": np.nan if self.is_short is None else float(self.is_short),
         }
-        wait = 0.0 if self.history_as_of_publish else (published - now).total_seconds() / 86400
         row.update(history_from_recent(self.recent_video_views, self.recent_video_age_days, wait))
-        row["gap_days"] = self._gap_days(published, now)
+        # history as of publish: its ages are gaps already (no wait to add)
+        row["gap_days"] = self._gap_days(published, published if self.history_as_of_publish
+                                         else now)  # fmt: skip
         return row
 
     def with_fixed_gap(self, at: datetime | None = None) -> VideoInput:
@@ -211,7 +243,10 @@ class VideoInput:
         """
         if self.days_since_last_upload is not None or not self.recent_video_age_days:
             return self
-        now = datetime.now(timezone.utc)
+        now = self._now()
+        if self.history_as_of_publish and self.published_at is not None:  # ages are at publish
+            now = self.published_at
+            now = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
         when = at or self.published_at or now
         if when.tzinfo is None:
             when = when.replace(tzinfo=timezone.utc)
@@ -411,6 +446,11 @@ class Predictor:
         from zoneinfo import ZoneInfo
 
         tz = ZoneInfo(timezone_name)
+        if start is not None:
+            # a naive start is local time in timezone_name (not the server's zone), and the
+            # video's ages and counts are as of it unless the video says otherwise
+            start = start if start.tzinfo else start.replace(tzinfo=tz)
+            video = video if video.as_of is not None else replace(video, as_of=start)
         start = (start or datetime.now(tz)).astimezone(tz)
         day0 = start.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
         # Wall-clock hours of the next 7 local days. An hour skipped by a daylight-saving jump

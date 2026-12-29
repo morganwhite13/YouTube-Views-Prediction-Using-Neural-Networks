@@ -432,6 +432,13 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   made before thumbnails were cached no longer switches thumbnails off for good.
 - `--split channel` works when some videos have no channel id (an old import): each is its
   own group (it crashed inside scikit-learn).
+- Predictions for a single video: a live video's channel average leaves out its own views
+  and later uploads, as in training (it counted both); a channel with 0 views averages 0,
+  not "unknown"; a stored history (`history_as_of_publish`) gives the gap as its newest
+  age (it came out unknown); recent views and ages of different lengths are refused instead
+  of silently mixing in the video itself; a publish-time grid from an older snapshot (the
+  weekly digest) counts ages and uploads from that snapshot (new `VideoInput.as_of`), and a
+  naive `start` is local time in the grid's zone, not the server's.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
