@@ -1887,7 +1887,9 @@ def update(
                 existing.features.encoder_kind if existing is not None
                 else old.get("text_encoder", "auto")
             ),  # fmt: skip
-            image_encoder=old.get("image_encoder", "auto"),
+            image_encoder=old.get("requested", {}).get(
+                "image_encoder", old.get("image_encoder", "auto")
+            ),
             config=cfg, target=old.get("target", "views"), log=typer.echo,
         )  # fmt: skip
         if gated:

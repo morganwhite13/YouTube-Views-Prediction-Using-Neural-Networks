@@ -325,8 +325,12 @@ def run_experiment(
         "target": target,
         "split": split,
         "test_size": test_size,
-        "text_encoder": features.encoder_kind,
-        "image_encoder": features.image_kind,
+        # what the saved model uses (a refit on all data may find thumbnails the train split
+        # had too few of), and what was asked for: `update` retrains with the request, so one
+        # run before thumbnails were cached doesn't switch them off for good
+        "text_encoder": final_features.encoder_kind,
+        "image_encoder": final_features.image_kind,
+        "requested": {"text_encoder": text_encoder, "image_encoder": image_encoder},
         "trained_on": trained_on,
         "context_dropout": context_dropout,
         "blend_weight": weight,

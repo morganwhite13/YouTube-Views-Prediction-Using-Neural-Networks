@@ -427,6 +427,11 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   augmented rows only (weight 0/0) is skipped. The blended range applies the same minimum
   half-width at prediction time as in calibration, so a side the network's calibration
   collapsed no longer gives a range that ends at the median.
+- `meta.json` describes the encoders the saved model actually uses (after the refit on all
+  data) and records what was asked for; `update` retrains with the request, so a first run
+  made before thumbnails were cached no longer switches thumbnails off for good.
+- `--split channel` works when some videos have no channel id (an old import): each is its
+  own group (it crashed inside scikit-learn).
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

@@ -44,6 +44,10 @@ def split_frame(
         return np.flatnonzero(~test), np.flatnonzero(test)
     if strategy in ("channel", "random"):
         groups = df["channel_id"] if strategy == "channel" else df["video_id"]
+        # a video without a channel id (an old import) is its own group: sklearn can't sort
+        # a mix of ids and None
+        groups = groups.astype(object).where(groups.notna(), "video:" + df["video_id"].astype(str))
+        groups = groups.astype(str)
         if groups.nunique() < 2:  # nothing to hold out; callers fall back on an empty side
             return np.arange(len(df)), np.array([], dtype=int)
         splitter = GroupShuffleSplit(n_splits=1, test_size=test_size, random_state=seed)
