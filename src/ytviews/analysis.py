@@ -82,7 +82,7 @@ def title_terms(table: pd.DataFrame, min_count: int = 3, top: int = 5) -> pd.Dat
     """
     if len(table) < 2 * min_count:
         return pd.DataFrame(columns=["term", "n", "lift"])
-    words = table["title"].str.lower().str.findall(r"#?[a-z0-9][a-z0-9']+")
+    words = table["title"].str.lower().str.findall(r"#?[^\W_][\w']+")  # any script
     words = words.map(lambda ws: {w for w in ws if len(w) > 2 and w not in _STOPWORDS})
     log_factor = np.log(table["factor"].to_numpy())
     counts = pd.Series([w for ws in words for w in ws]).value_counts()
@@ -108,7 +108,7 @@ def _parse_cell(name: str, value: Any) -> Any:
     if name in _LIST_FIELDS:
         items = [v.strip() for v in str(value).replace(";", "|").split("|") if v.strip()]
         return [float(v) for v in items] if name in _FLOAT_LIST_FIELDS else items
-    if name in ("caption", "hd", "is_short"):
+    if name in ("caption", "hd", "is_short", "history_as_of_publish"):
         if isinstance(value, (bool, int, float, np.integer, np.floating)):
             return bool(value)  # a column with blanks is read as float: 1.0 / 0.0
         return str(value).strip().lower() in ("1", "1.0", "true", "yes", "y")

@@ -90,6 +90,14 @@ def _title_case(text: str) -> str:
     return " ".join(out)
 
 
+_ARTICLE = re.compile(r"^(?:the|a|an|my|this|our)\s+", re.I)
+_TOPIC_TAIL = re.compile(
+    r"\s+(?:for|in|over|after)\s+(?:\d+|a|an|one|two|three|a\s+few)\s+"
+    r"(?:minutes?|hours?|days?|weeks?|months?|years?)\b.*$|\s+(?:every\s?day|daily)\b.*$",
+    re.I,
+)
+
+
 def rule_based_variants(title: str) -> list[str]:
     """Deterministic rewrites of a draft title.
 
@@ -105,7 +113,9 @@ def rule_based_variants(title: str) -> list[str]:
     if _SENTENCE.match(core):
         match = _FIRST_PERSON.match(core)
         if match:
-            topic = _title_case(match["topic"])
+            # "the iPhone 17 for 30 days" -> "iPhone 17": the templates wrap a topic
+            topic = _TOPIC_TAIL.sub("", _ARTICLE.sub("", match["topic"])).strip()
+            topic = _title_case(topic) if topic else None
             templates = [t for t in _TOPIC_TEMPLATES if not t.startswith("I ")]
     elif not _COMPARISON.search(core):
         topic = _FORMAT_SUFFIX.sub("", core) or core

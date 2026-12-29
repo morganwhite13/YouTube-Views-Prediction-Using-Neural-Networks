@@ -411,6 +411,11 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   `top` no longer lists the same videos as both its biggest wins and misses.
 - `compare-channels` no longer says your channel "does as well as the others" when it could
   not be scored against the model.
+- Title terms ("what's working") keep accented and non-Latin words whole ("canción" was
+  shown as "canci"); first-person drafts give clean topic ideas ("I tried the iPhone 17 for
+  30 days" now suggests "Is iPhone 17 Actually Worth It?", not "Is The iPhone 17 for 30 Days
+  Actually Worth It?"); batch CSVs read `history_as_of_publish` yes/no like the other
+  yes/no columns (it failed with a float error).
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
