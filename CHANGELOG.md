@@ -348,6 +348,12 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   them by id instead of leaving no test set; a channel split of a single channel no longer
   crashes, so the inner blend split falls back to the network alone, and `train` and `tune`
   say plainly when there is too little data to split.
+- Channel average views (training): the video's own views are taken from its first snapshot
+  at or after the channel totals were fetched, not the nearest one (an earlier snapshot left
+  the video's later views in "the other videos"); uploads that came after it are subtracted
+  with their views at that fetch, not today's (which clipped the average to 0 against an old
+  channel snapshot); rows without a recorded channel snapshot use the channel's newest fetch
+  as the time of its totals. Retrain to pick this up; the synthetic data is unaffected.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

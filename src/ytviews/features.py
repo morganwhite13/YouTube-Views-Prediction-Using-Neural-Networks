@@ -194,31 +194,20 @@ def add_channel_history(df: pd.DataFrame, window: int = HISTORY_WINDOW) -> pd.Da
 
     # Channel average views *excluding this video* (the channel total includes it, which would
     # otherwise leak the target for small channels). Subtract the video's own views *at the time
-    # of the channel total*: its snapshot nearest to ``channel_fetched_at`` when the store
-    # recorded which channel snapshot the row uses, otherwise its latest (the total is then the
-    # channel's latest). Subtracting an earlier count would leave the video's later growth in
-    # "the other videos", i.e. its own future views in a feature.
+    # of the channel total* (see _total_time): its first snapshot at or after it, else its
+    # last. An earlier count would leave the video's later growth in "the other videos", i.e.
+    # its own future views in a feature; a later one only makes the average a little low.
     vids = df["channel_video_count"]
-    newest = df.sort_values("fetched_at").drop_duplicates("video_id", keep="last")
-    own = df["video_id"].map(newest.set_index("video_id")["views"])
-    if "channel_fetched_at" in df and df["channel_fetched_at"].notna().any():
-        own = own.copy()
-        rows = df["channel_fetched_at"].notna().to_numpy()
-        query = pd.DataFrame({
-            "video_id": df.loc[rows, "video_id"].to_numpy(),
-            "at": df.loc[rows, "channel_fetched_at"].astype("datetime64[ns, UTC]").to_numpy(),
-            "_row": np.flatnonzero(rows),
-        }).sort_values("at")  # fmt: skip
-        snaps = pd.DataFrame({
-            "video_id": df["video_id"].to_numpy(),
-            "at": df["fetched_at"].astype("datetime64[ns, UTC]").to_numpy(),
-            "_views": df["views"].to_numpy(float),
-        }).dropna(subset=["at"]).sort_values("at")  # fmt: skip
-        nearest = pd.merge_asof(query, snaps, on="at", by="video_id", direction="nearest")
-        own.iloc[nearest["_row"].to_numpy()] = nearest["_views"].to_numpy()
+    when = _total_time(df)
+    snaps = _snapshots(df)
+    own = pd.Series(
+        [_views_at(snaps, v, w) for v, w in zip(df["video_id"], when, strict=True)],
+        index=df.index,
+        dtype=float,
+    )
     # ...and the uploads that came after the video (up to the channel fetch): their views are
     # in the total but weren't there when it went up
-    later_n, later_views = _later_uploads(df, latest)
+    later_n, later_views = _later_uploads(df, latest, when, snaps)
     others = (df["channel_views"] - own - later_views).clip(lower=0)
     before = vids - later_n  # the count at publish, the video itself included
     df["channel_avg_views"] = np.where(before > 1, others / (before - 1).clip(lower=1), np.nan)
@@ -226,17 +215,51 @@ def add_channel_history(df: pd.DataFrame, window: int = HISTORY_WINDOW) -> pd.Da
     return df
 
 
-def _later_uploads(df: pd.DataFrame, latest: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+def _total_time(df: pd.DataFrame) -> np.ndarray:
+    """When each row's channel totals were fetched: ``channel_fetched_at`` where the store
+    recorded it, else the channel's newest fetch (the totals are then its latest ones, not
+    as of the row's own, possibly much older, snapshot)."""
+    newest = df.groupby("channel_id")["fetched_at"].transform("max")
+    if "channel_fetched_at" in df:
+        known = pd.to_datetime(df["channel_fetched_at"], utc=True)
+        stats = known.groupby(df["channel_id"]).transform("max")
+        newest = pd.concat([newest, stats], axis=1).max(axis=1)
+        when = known.fillna(newest)
+    else:
+        when = newest
+    return when.fillna(df["fetched_at"]).to_numpy("datetime64[ns]")
+
+
+def _snapshots(df: pd.DataFrame) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """video_id -> (fetch times, views), oldest first."""
+    out = {}
+    ordered = df.dropna(subset=["fetched_at"]).sort_values("fetched_at")
+    for vid, g in ordered.groupby("video_id", sort=False):
+        out[vid] = (g["fetched_at"].to_numpy("datetime64[ns]"), g["views"].to_numpy(float))
+    return out
+
+
+def _views_at(snaps, vid, when) -> float:
+    """A video's views at ``when``: its first snapshot then or later, else its last."""
+    if vid not in snaps:
+        return np.nan
+    fetched, views = snaps[vid]
+    k = min(int(np.searchsorted(fetched, when, side="left")), len(fetched) - 1)
+    return float(views[k])
+
+
+def _later_uploads(df, latest, when=None, snaps=None) -> tuple[np.ndarray, np.ndarray]:
     """For each row: how many of the channel's stored uploads were published after the video
-    and up to the channel fetch its totals come from, and their (latest) views.
+    and up to the channel fetch its totals come from, and their views at that fetch.
 
     The channel's video count and total views are from that fetch, usually later than the
     video, so they include those uploads; at prediction time they're today's, i.e. at
     publishing. Collection keeps each channel's latest uploads, so the recent ones (most
-    training rows) are all there.
+    training rows) are all there. (Their newest views would be too many when the totals are
+    an old channel snapshot: the average clipped to 0.)
     """
-    when = df["channel_fetched_at"] if "channel_fetched_at" in df else df["fetched_at"]
-    when = when.fillna(df["fetched_at"]).to_numpy("datetime64[ns]")
+    when = _total_time(df) if when is None else when
+    snaps = _snapshots(df) if snaps is None else snaps
     published = df["published_at"].to_numpy("datetime64[ns]")
     count, views = np.zeros(len(df)), np.zeros(len(df))
     channel = df["channel_id"].to_numpy()
@@ -246,11 +269,16 @@ def _later_uploads(df: pd.DataFrame, latest: pd.DataFrame) -> tuple[np.ndarray, 
             continue
         g = g.sort_values("published_at")
         times = g["published_at"].to_numpy("datetime64[ns]")
-        total = np.concatenate([[0.0], np.cumsum(g["views"].fillna(0).to_numpy(float))])
+        ids = g["video_id"].tolist()
         after = np.searchsorted(times, published[rows], side="right")
         upto = np.maximum(np.searchsorted(times, when[rows], side="right"), after)
         count[rows] = upto - after
-        views[rows] = total[upto] - total[after]
+        for w in np.unique(when[rows]):  # one pass per channel snapshot, not per row
+            at = rows[when[rows] == w]
+            v = np.nan_to_num([_views_at(snaps, u, w) for u in ids])
+            total = np.concatenate([[0.0], np.cumsum(v)])
+            pos = np.isin(rows, at)
+            views[at] = total[upto[pos]] - total[after[pos]]
     return count, views
 
 
