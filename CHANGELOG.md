@@ -354,6 +354,13 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   with their views at that fetch, not today's (which clipped the average to 0 against an old
   channel snapshot); rows without a recorded channel snapshot use the channel's newest fetch
   as the time of its totals. Retrain to pick this up; the synthetic data is unaffected.
+- Store: a video published after its channel's last snapshot (a trending hit from a channel
+  not refreshed lately) no longer gets a channel average of 0; such totals don't count the
+  video, and the first snapshot after publishing is used when there is one. A channel
+  snapshot with no numbers (a v1 record without a subscriber count) is not stored, and ones
+  stored earlier are ignored, so they no longer blank a video's subscribers. Opening a
+  database no longer writes to it, so read-only files and reads during a collection work.
+  A missing snapshot time is refused instead of stored as "NaT" (which hid the video).
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

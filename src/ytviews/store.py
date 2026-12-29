@@ -116,12 +116,16 @@ class VideoStore:
             self.conn.commit()
         # Databases from before channel_stats existed: their one stored row per channel is its
         # only known snapshot.
-        with self.conn:
-            self.conn.execute(
-                "INSERT OR IGNORE INTO channel_stats SELECT channel_id, fetched_at, subscribers, "
-                "channel_views, channel_video_count FROM channels WHERE fetched_at IS NOT NULL "
-                "AND channel_id NOT IN (SELECT DISTINCT channel_id FROM channel_stats)"
-            )
+        # Only written when needed: opening a store for reading must not take a write lock (a
+        # read-only file, or a collection job holding the lock, would make every command fail).
+        missing = "FROM channels WHERE fetched_at IS NOT NULL AND channel_id NOT IN " \
+                  "(SELECT DISTINCT channel_id FROM channel_stats)"  # fmt: skip
+        if self.conn.execute(f"SELECT EXISTS (SELECT 1 {missing})").fetchone()[0]:
+            with self.conn:
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO channel_stats SELECT channel_id, fetched_at, "
+                    f"subscribers, channel_views, channel_video_count {missing}"
+                )
 
     def close(self) -> None:
         self.conn.close()
@@ -181,7 +185,10 @@ class VideoStore:
                     f"VALUES ({','.join('?' * len(CHANNEL_COLUMNS))})",
                     [rec.get(c) for c in CHANNEL_COLUMNS],
                 )
-                if rec.get("fetched_at"):
+                stats = ("subscribers", "channel_views", "channel_video_count")
+                # a snapshot with no numbers (a v1 record without subscriberCount) would be the
+                # nearest match for some videos and blank their channel stats
+                if rec.get("fetched_at") and any(rec.get(c) is not None for c in stats):
                     self.conn.execute(
                         "INSERT OR REPLACE INTO channel_stats VALUES (?,?,?,?,?)",
                         (
@@ -318,6 +325,7 @@ class VideoStore:
         cols = ["subscribers", "channel_views", "channel_video_count"]
         for c in cols:
             snaps[c] = pd.to_numeric(snaps[c], errors="coerce").astype(float)
+        snaps = snaps.dropna(subset=cols, how="all")  # blank snapshots stored by older versions
         left = df[["channel_id", "fetched_at"]].copy()
         left["fetched_at"] = left["fetched_at"].astype("datetime64[ns, UTC]")
         left["_row"] = np.arange(len(df))
@@ -329,6 +337,27 @@ class VideoStore:
             left.sort_values("fetched_at"), snaps, left_on="fetched_at",
             right_on="channel_fetched_at", by="channel_id", direction="nearest",
         ).set_index("_row").sort_index()  # fmt: skip
+        # A snapshot from before the video was published doesn't count it in its totals: take
+        # the channel's first one after publishing instead, when there is one (a trending
+        # video from a channel last refreshed months ago has none, and features.py allows for
+        # a pre-publish total).
+        published = df["published_at"].astype("datetime64[ns, UTC]").to_numpy()
+        early = (matched["channel_fetched_at"].to_numpy() < published) & matched[
+            "channel_fetched_at"
+        ].notna().to_numpy()
+        if early.any():
+            q = pd.DataFrame({"channel_id": df["channel_id"].to_numpy()[early],
+                              "published_at": published[early],
+                              "_row": np.flatnonzero(early)})  # fmt: skip
+            q = q.dropna(subset=["published_at"]).sort_values("published_at")
+            after = pd.merge_asof(
+                q, snaps, left_on="published_at", right_on="channel_fetched_at",
+                by="channel_id", direction="forward",
+            ).set_index("_row")  # fmt: skip
+            after = after[after["channel_fetched_at"].notna()]
+            matched.loc[after.index, cols + ["channel_fetched_at"]] = after[
+                cols + ["channel_fetched_at"]
+            ].to_numpy()
         found = matched["channel_fetched_at"].notna().to_numpy()
         # Channels with no snapshot keep the channels-table values. A snapshot's blank column
         # (v1 imports record only subscribers) stays blank rather than borrowing the table's
@@ -454,6 +483,8 @@ def _utc_iso(value: Any) -> str:
     only orders correctly when every value has the same offset (a user-typed
     ``import-legacy --fetched-at`` may not)."""
     ts = pd.Timestamp(value)
+    if pd.isna(ts):  # stored as "NaT", which sorts after every real time as the latest
+        raise ValueError(f"missing or unreadable timestamp: {value!r}")
     ts = ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC")
     return ts.isoformat()
 

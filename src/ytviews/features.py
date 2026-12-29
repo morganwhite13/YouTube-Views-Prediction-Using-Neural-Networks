@@ -205,11 +205,15 @@ def add_channel_history(df: pd.DataFrame, window: int = HISTORY_WINDOW) -> pd.Da
         index=df.index,
         dtype=float,
     )
+    # totals from before the video was published (a channel not refreshed since) hold none of
+    # its views and don't count it
+    pre = when < df["published_at"].to_numpy("datetime64[ns]")
+    own = own.where(~pre, 0.0)
     # ...and the uploads that came after the video (up to the channel fetch): their views are
     # in the total but weren't there when it went up
     later_n, later_views = _later_uploads(df, latest, when, snaps)
     others = (df["channel_views"] - own - later_views).clip(lower=0)
-    before = vids - later_n  # the count at publish, the video itself included
+    before = vids - later_n + pre  # the count at publish, the video itself included
     df["channel_avg_views"] = np.where(before > 1, others / (before - 1).clip(lower=1), np.nan)
     df["channel_video_count"] = _video_count_at_publish(df, latest)
     return df
@@ -288,7 +292,8 @@ def _video_count_at_publish(df: pd.DataFrame, latest: pd.DataFrame) -> pd.Series
     if count.isna().all():
         return count
     later, _ = _later_uploads(df, latest)
-    return (count - later).clip(lower=1).where(count.notna())
+    pre = _total_time(df) < df["published_at"].to_numpy("datetime64[ns]")  # not counted yet
+    return (count - later + pre).clip(lower=1).where(count.notna())
 
 
 HISTORY_COLUMNS = [
