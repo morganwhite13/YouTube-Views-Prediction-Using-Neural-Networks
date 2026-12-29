@@ -40,7 +40,7 @@ from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Security
 from fastapi.security import APIKeyHeader
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from . import __version__
 from .features import OutdatedModelError
@@ -78,7 +78,7 @@ class Video(BaseModel):
     channel_video_count: float | None = Field(None, ge=0)
     channel_total_views: float | None = Field(None, ge=0)
     recent_video_views: list[Annotated[float, Field(ge=0, le=1e12)]] = Field(
-        [], max_length=50, description="Recent uploads' views"
+        [], max_length=50, description="Recent uploads' views, newest first"
     )
     recent_video_age_days: list[Annotated[float, Field(ge=0, le=36_500)]] = Field([], max_length=50)
     caption: bool = False
@@ -93,6 +93,16 @@ class Video(BaseModel):
         max_length=MAX_THUMBNAIL_BYTES * 4 // 3 + 4,
         description="JPEG/PNG/WebP thumbnail, base64, at most 2 MB",
     )
+
+    @model_validator(mode="after")
+    def _ages_match_views(self) -> Video:
+        # each age belongs to the upload with the same position; with the lists out of step,
+        # uploads after the video (or the video itself) couldn't be left out of its history
+        if self.recent_video_age_days and len(self.recent_video_age_days) != len(
+            self.recent_video_views
+        ):
+            raise ValueError("recent_video_age_days must have one age per recent_video_views entry")
+        return self
 
     @field_validator("published_at")
     @classmethod
@@ -248,6 +258,14 @@ def create_app(
         **({} if docs else {"docs_url": None, "redoc_url": None, "openapi_url": None}),
     )
     protected = [Depends(require_key)]
+
+    @api.middleware("http")
+    async def _no_caching(request, call_next):  # see cache.request
+        from . import cache
+
+        with cache.request():
+            return await call_next(request)
+
     if cors_origins:
         from fastapi.middleware.cors import CORSMiddleware
 
@@ -317,6 +335,9 @@ def create_app(
         try:
             stamp = model_stamp(model_path)  # re-read: the files may have changed meanwhile
             cached = state.get("p")
+            unavailable = state.get("unavailable")  # a request ahead of this one just failed
+            if cached is None and unavailable and unavailable[0] == stamp:
+                raise HTTPException(503, unavailable[1])
             if cached is not None and unchanged(stamp):
                 return cached
             if cached is not None and stamp != state.get("pending"):  # changed again
@@ -332,8 +353,11 @@ def create_app(
                         is_incompatible_save(exc)  # saved by a ytviews whose classes changed
                     ):
                         state["unavailable"] = (stamp, no_model(exc))
-                        raise HTTPException(503, state["unavailable"][1]) from exc
-                    raise
+                    else:  # a missing runtime, a damaged file...: not reloaded per request
+                        log.exception("The model at %s could not be loaded", model_path)
+                        state["unavailable"] = (stamp, "The model could not be loaded; see the "
+                                                       "server log.")  # fmt: skip
+                    raise HTTPException(503, state["unavailable"][1]) from exc
                 if state.get("failed") != stamp:
                     log.warning("Model files changed but didn't load (%s); still serving the "
                                 "previous model until they change again", exc)  # fmt: skip

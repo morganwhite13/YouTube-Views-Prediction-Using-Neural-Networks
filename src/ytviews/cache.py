@@ -13,6 +13,8 @@ and not cached, and plain image statistics are remembered in memory for the run 
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import hashlib
 import logging
 import os
@@ -29,8 +31,30 @@ def cache_dir() -> Path:
     return Path(os.environ.get("YTVIEWS_CACHE_DIR", Path.home() / ".cache" / "ytviews"))
 
 
+_REQUEST = contextvars.ContextVar("ytviews_request", default=False)
+
+
 def enabled() -> bool:
+    """Whether to use the on-disk cache: not inside an API request (see :func:`request`)."""
+    if _REQUEST.get():
+        return False
     return os.environ.get("YTVIEWS_CACHE", "1").lower() not in ("0", "false", "no", "off")
+
+
+def in_request() -> bool:
+    return _REQUEST.get()
+
+
+@contextlib.contextmanager
+def request():
+    """Encoding for a caller's request: nothing is kept, on disk or in memory. Otherwise any
+    caller could fill the disk with one cache entry per uploaded thumbnail or title, and the
+    caches would keep other people's unpublished drafts."""
+    token = _REQUEST.set(True)
+    try:
+        yield
+    finally:
+        _REQUEST.reset(token)
 
 
 def text_key(text: str) -> str:

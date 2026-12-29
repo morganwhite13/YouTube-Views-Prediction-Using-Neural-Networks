@@ -62,7 +62,7 @@ _STATS_MEMO_MAX = 200_000
 
 def _cached_stats(path: Any) -> np.ndarray | None:
     """:func:`image_stats` of the image at ``path`` (None if unreadable), remembered."""
-    from .cache import no_path
+    from .cache import in_request, no_path
 
     if no_path(path):
         return None
@@ -77,6 +77,8 @@ def _cached_stats(path: Any) -> np.ndarray | None:
         pass
     img = _open(path)
     stats = None if img is None else image_stats(img)
+    if in_request():  # an upload's temporary file: never asked for again
+        return stats
     if len(_STATS_MEMO) >= _STATS_MEMO_MAX:
         _STATS_MEMO.clear()
     _STATS_MEMO[key] = stats

@@ -367,6 +367,15 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   trending region or category is skipped instead of ending the run; searches ask for the
   `--language` being kept (they always asked for English); and a network outage stops the run
   instead of being logged once per channel behind a "success".
+- API: requests no longer add to the on-disk embedding and OCR caches or the in-memory
+  thumbnail memo (any caller could fill the disk, and the caches kept other people's
+  unpublished drafts); a model that fails to load for any reason answers 503 without being
+  reloaded on every request (each reload held a lock the other requests queued behind);
+  `recent_video_age_days` must have one age per `recent_video_views` entry (out of step, the
+  video itself could land in its own channel history).
+- Saving a model writes every file beside it first and moves them in only when all are
+  written, so a save that fails part-way (full disk, a killed `update`) leaves the old model
+  whole instead of a mix of new and old files that still loads.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

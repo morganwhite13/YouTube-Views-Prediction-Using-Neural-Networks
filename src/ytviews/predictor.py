@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import tempfile
 from dataclasses import asdict, dataclass, field, replace
 from dataclasses import fields as dataclass_fields
 from datetime import datetime, timedelta, timezone
@@ -260,11 +262,31 @@ class Predictor:
     # ------------------------------------------------------------------ persistence
     def save(self, path: str | Path) -> Path:
         path = Path(path)
-        path.mkdir(parents=True, exist_ok=True)
         reg = self.regressor
         if not hasattr(getattr(reg, "nn", reg), "state"):
             raise ValueError("a model loaded with the ONNX backend can't be saved; load it with "
                              "backend='torch'")  # fmt: skip
+        path.mkdir(parents=True, exist_ok=True)
+        # Everything is written to a folder beside it first and moved in only once complete: a
+        # save that fails part-way (full disk, killed `update`) leaves the old model whole
+        # instead of new files mixed with old ones that may still load.
+        tmp = Path(tempfile.mkdtemp(dir=path.parent, prefix=f".{path.name}.saving-"))
+        try:
+            self._write(tmp)
+            gbm = (tmp / GBM_FILE).exists()
+            for name in (GBM_FILE, MODEL_FILE, FEATURES_FILE, META_FILE):  # meta.json last
+                if (tmp / name).exists():
+                    os.replace(tmp / name, path / name)
+            if not gbm:
+                (path / GBM_FILE).unlink(missing_ok=True)
+            for stale in ("network.onnx", "network.onnx.data", "network.json"):  # old export
+                (path / stale).unlink(missing_ok=True)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        return path
+
+    def _write(self, path: Path) -> None:
+        reg = self.regressor
         if isinstance(reg, BlendedRegressor):
             joblib.dump(
                 {
@@ -277,18 +299,13 @@ class Predictor:
                 path / GBM_FILE,
             )
             reg = reg.nn
-        elif (path / GBM_FILE).exists():
-            (path / GBM_FILE).unlink()
         import torch
 
         torch.save(reg.state(), path / MODEL_FILE)
-        for stale in ("network.onnx", "network.onnx.data", "network.json"):  # old export
-            (path / stale).unlink(missing_ok=True)
         joblib.dump(self.features, path / FEATURES_FILE)
         (path / META_FILE).write_text(
             json.dumps(self.meta, indent=2, default=str), encoding="utf-8"
         )
-        return path
 
     @classmethod
     def load(cls, path: str | Path, backend: str | None = None) -> Predictor:
