@@ -95,10 +95,14 @@ def monitor(
 
 
 def summary_dict(result: MonitorResult) -> dict[str, Any]:
-    return {
-        "since": str(result.since),
-        "new_videos": result.n_videos,
-        "live": result.live,
-        "training_time": result.reference,
-        "verdict": result.verdict,
-    }
+    from .compare import json_safe
+
+    return json_safe(
+        {
+            "since": str(result.since),
+            "new_videos": result.n_videos,
+            "live": result.live,
+            "training_time": result.reference,
+            "verdict": result.verdict,
+        }
+    )

@@ -55,11 +55,23 @@ class Comparison:
         return "no significant difference"
 
     def as_dict(self) -> dict:
-        return {
+        return json_safe({
             "a": self.name_a, "b": self.name_b, "videos": self.n, "mae_log_a": self.mae_a,
             "mae_log_b": self.mae_b, "difference": self.diff,
             "ci95": [self.ci_low, self.ci_high], "verdict": self.verdict, "note": self.note,
-        }  # fmt: skip
+        })  # fmt: skip
+
+
+def json_safe(x):
+    """``x`` with NaN and infinite floats as None: JSON has neither, and strict parsers (jq,
+    JSON.parse) reject the bare ``NaN`` that :func:`json.dumps` writes."""
+    if isinstance(x, (float, np.floating)):
+        return float(x) if np.isfinite(x) else None
+    if isinstance(x, dict):
+        return {k: json_safe(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [json_safe(v) for v in x]
+    return x
 
 
 def paired_comparison(
@@ -159,7 +171,8 @@ def gate_candidate(current: Predictor, candidate_dir: str | Path, df: pd.DataFra
         return Comparison(*names, 0, np.nan, np.nan, np.nan, np.nan, b_finite=finite)
     mid = current.regressor.quantiles.index(0.5)
     pred_current = np.log1p(current.predict_frame(rows))[:, mid]
-    pred_candidate = np.log1p(rows["pred_median"].to_numpy())
+    # saved unclipped; the current model's are clipped at 0 views, as every prediction is
+    pred_candidate = np.log1p(rows["pred_median"].to_numpy(float).clip(min=0))
     y = log_views(rows["views"].to_numpy())
     out = paired_comparison(y, pred_current, pred_candidate, *names)
     out.b_finite = finite

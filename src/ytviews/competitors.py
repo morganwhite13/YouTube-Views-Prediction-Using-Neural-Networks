@@ -172,8 +172,25 @@ def compare_channels(
     table.index = raw.index
 
     hints = style_hints(raw, names[0], names[1:])
-    in_sample = predictor.meta.get("trained_on") == "all data"
+    # in-sample whenever a compared video could have been in training: a model trained on its
+    # train split only (--no-refit) still saw most of a channel's recent uploads
+    in_sample = _seen_in_training(predictor, latest, df, channel_ids)
     return ChannelComparison(table, raw, names, hints, in_sample)
+
+
+def _seen_in_training(predictor, latest, df, channel_ids) -> bool:
+    created = predictor.meta.get("created_at")
+    if not created:
+        return predictor.meta.get("trained_on") == "all data"
+    trained_at = pd.Timestamp(created)
+    trained_at = trained_at if trained_at.tzinfo else trained_at.tz_localize("UTC")
+    # the recent uploads each channel is compared on, not its whole history
+    ids = pd.concat([
+        latest[latest["channel_id"] == c].sort_values("published_at").tail(RECENT_UPLOADS)
+        for c in channel_ids
+    ])["video_id"]  # fmt: skip
+    first_seen = df.loc[df["video_id"].isin(ids), "fetched_at"].min()
+    return bool(pd.notna(first_seen) and first_seen <= trained_at)
 
 
 def to_markdown(result: ChannelComparison) -> str:
@@ -188,7 +205,8 @@ def to_markdown(result: ChannelComparison) -> str:
     out += ["", "_Against the model, 1.00x is what it expects for a channel of that size and "
             "topic; style differences are hints, not causes._"]  # fmt: skip
     if result.in_sample:
-        out += ["", "_The model was trained on these videos, so its expectations are in-sample "
-                "and differences against it are muted. Compare with a model trained before them "
-                "(`ytviews train --no-refit`) for a sharper picture._"]  # fmt: skip
+        out += ["", "_The model may have been trained on these videos (they were collected "
+                "before it was), so its expectations are in-sample and differences against "
+                "it are muted. Compare with a model trained before them for a sharper "
+                "picture._"]  # fmt: skip
     return "\n".join(out)

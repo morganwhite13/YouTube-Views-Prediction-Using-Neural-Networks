@@ -461,6 +461,12 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   not today's; the digest says when its upload forecasts are uncalibrated, as the channel
   report and CLI do; a digest for a past period estimates each video's subscribers from
   channel snapshots on or before its end, not from growth measured after it.
+- Model checks: `compare-models --json` and `monitor --json` write missing numbers as
+  `null`, not a bare `NaN` that jq and `JSON.parse` reject; the keep-better gate clips the
+  candidate's saved predictions at 0 views like the current model's, so it isn't charged for
+  below-zero medians the current model is spared; the competitor report says its
+  expectations are in-sample whenever the compared uploads were collected before the model
+  was trained (a `--no-refit` model saw most of them too).
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
