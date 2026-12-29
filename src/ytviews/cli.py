@@ -138,11 +138,16 @@ def refresh(
     """Re-fetch stats for all stored videos (adds a snapshot; builds growth curves)."""
     from .collect import refresh as do_refresh
     from .store import VideoStore
+    from .youtube import QuotaExceeded
 
     client = _client(quota_budget)
     with VideoStore(db) as store:
-        n = do_refresh(client, store)
-        typer.echo(f"Refreshed {n} videos using {client.quota_used} quota units. {store.counts()}")
+        try:
+            n = do_refresh(client, store)
+            typer.echo(f"Refreshed {n} videos using {client.quota_used} quota units.")
+        except QuotaExceeded as exc:
+            typer.secho(f"Stopped early: {exc} Kept what was fetched.", fg="yellow")
+        typer.echo(str(store.counts()))
 
 
 @app.command("import-legacy")
@@ -157,6 +162,17 @@ def import_legacy(
     """Import JSON datasets produced by the original projectFinal.py."""
     from .store import VideoStore
 
+    if fetched_at is not None:
+        try:
+            when = datetime.fromisoformat(fetched_at.replace("Z", "+00:00"))
+        except ValueError:
+            raise typer.BadParameter(
+                f"--fetched-at {fetched_at!r} is not an ISO date, e.g. 2021-03-04 or "
+                "2021-03-04T12:00:00+00:00"
+            ) from None
+        when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+        fetched_at = when.astimezone(timezone.utc).isoformat()
+
     with VideoStore(db) as store:
         for f in files:
             n = store.import_legacy_json(f, fetched_at=fetched_at)
@@ -169,17 +185,36 @@ def import_legacy(
             )
 
 
+def _is_synthetic_db(db: Path) -> bool:
+    import sqlite3
+
+    try:
+        with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:
+            rows = conn.execute("SELECT channel_id FROM channels LIMIT 50").fetchall()
+    except sqlite3.Error:
+        return False  # not a database we know: not ours to delete
+    return all(str(c).startswith("UCsynthetic") for (c,) in rows)
+
+
 @app.command()
 def synth(
     db: DbOpt = settings.data_dir / "synthetic.db",
     channels: int = 120,
     snapshots: int = 2,
     seed: int = 0,
+    overwrite: Annotated[
+        bool, typer.Option(help="Replace an existing database that isn't synthetic.")
+    ] = False,
 ) -> None:
     """Generate a synthetic dataset (no API key needed)."""
     from .synthetic import write_synthetic_db
 
     if db.exists():
+        if not overwrite and not _is_synthetic_db(db):
+            raise typer.BadParameter(
+                f"{db} holds collected (not synthetic) data; choose another --db, or pass "
+                "--overwrite to replace it"
+            )
         db.unlink()
     counts = write_synthetic_db(db, n_channels=channels, snapshots=snapshots, seed=seed)
     typer.echo(f"Wrote synthetic dataset to {db}: {counts}")
@@ -309,7 +344,11 @@ def train(
     ] = None,
 ) -> None:
     """Train + evaluate against baselines, then save the model and a report."""
-    from .pipeline import run_experiment
+    from .pipeline import TARGETS, run_experiment
+
+    _check_split(split)
+    if target not in TARGETS:
+        raise typer.BadParameter(f"--target must be one of {', '.join(TARGETS)}")
     from .train import TrainConfig
 
     logging.basicConfig(level=logging.WARNING)
@@ -380,6 +419,24 @@ def _channel_context(channel_id: str, n_recent: int = 10) -> dict:
     }
 
 
+def _check_split(split: str) -> None:
+    from .evaluate import SPLITS
+
+    if split not in SPLITS:
+        raise typer.BadParameter(f"--split must be one of {', '.join(SPLITS)}")
+
+
+def _check_images(paths) -> None:
+    """Refuse a thumbnail that can't be read: it would quietly be scored as having none."""
+    from .images import _open as load_image
+
+    for path in paths:
+        if not Path(path).exists():
+            raise typer.BadParameter(f"thumbnail {path} does not exist")
+        if load_image(path) is None:
+            raise typer.BadParameter(f"{path} is not a readable image")
+
+
 def _video_input(
     title: str,
     *,
@@ -399,9 +456,17 @@ def _video_input(
     if subscribers is not None:
         ctx["subscribers"] = subscribers
     if recent_views:
-        ctx["recent_video_views"] = [float(x) for x in recent_views.split(",") if x.strip()]
-    if thumbnail is not None and not thumbnail.exists():
-        raise typer.BadParameter(f"thumbnail {thumbnail} does not exist")
+        try:
+            ctx["recent_video_views"] = [float(x) for x in recent_views.split(",") if x.strip()]
+        except ValueError:
+            raise typer.BadParameter(
+                "--recent-views must be comma-separated numbers, e.g. 1200,3400"
+            ) from None
+        # the channel's upload ages (from --channel-id) belong to its own list, not to these
+        ctx.pop("recent_video_age_days", None)
+        ctx.pop("days_since_last_upload", None)
+    if thumbnail is not None:
+        _check_images([thumbnail])
     return VideoInput(
         title=title,
         description=description,
@@ -684,6 +749,7 @@ def compare_thumbnails(
     missing = [str(t) for t in thumbnails if not t.exists()]
     if missing:
         raise typer.BadParameter(f"not found: {', '.join(missing)}")
+    _check_images(thumbnails)
     p = Predictor.load(model)
     base = _video_input(
         title, subscribers=subscribers, category=category, days=days, recent_views=recent_views
@@ -718,6 +784,7 @@ def grid(
     missing = [str(t) for t in thumbnail if not t.exists()]
     if missing:
         raise typer.BadParameter(f"not found: {', '.join(missing)}")
+    _check_images(thumbnail)
     p = Predictor.load(model)
     base = _video_input(
         title[0], subscribers=subscribers, description=description, category=category,
@@ -789,6 +856,7 @@ def plan(
     missing = [str(t) for t in alt_thumbnail or [] if not t.exists()]
     if missing:
         raise typer.BadParameter(f"not found: {', '.join(missing)}")
+    _check_images(alt_thumbnail or [])
     _check_timezone(timezone)
     p = Predictor.load(model)
     video = _video_input(
@@ -837,7 +905,12 @@ def plan(
 
 @app.command("schedule")
 def schedule_cmd(
-    csv: Annotated[Path, typer.Argument(help="Planned videos; columns = VideoInput fields.")],
+    csv: Annotated[
+        Path,
+        typer.Argument(
+            help="Planned videos; columns = VideoInput fields.", exists=True, dir_okay=False
+        ),
+    ],
     timezone: Annotated[str, typer.Option(help="IANA timezone, e.g. America/New_York.")] = "UTC",
     days: Annotated[int, typer.Option(help="Spread over at least this many days.")] = 7,
     out: Annotated[Path | None, typer.Option(help="Also write the schedule as CSV.")] = None,
@@ -870,7 +943,12 @@ def schedule_cmd(
 
 @app.command("calendar")
 def calendar_cmd(
-    csv: Annotated[Path, typer.Argument(help="Planned videos; columns = VideoInput fields.")],
+    csv: Annotated[
+        Path,
+        typer.Argument(
+            help="Planned videos; columns = VideoInput fields.", exists=True, dir_okay=False
+        ),
+    ],
     timezone: Annotated[str, typer.Option(help="IANA timezone, e.g. America/New_York.")] = "UTC",
     days: Annotated[int, typer.Option(help="Plan over this many days.")] = 14,
     min_gap: Annotated[int, typer.Option(help="At least this many days between uploads.")] = 1,
@@ -967,8 +1045,7 @@ def thumbnail_tips_cmd(
     from .planner import thumbnail_tips
     from .predictor import Predictor
 
-    if not thumbnail.exists():
-        raise typer.BadParameter(f"not found: {thumbnail}")
+    _check_images([thumbnail])
     p = Predictor.load(model)
     video = _video_input(
         title, subscribers=subscribers, category=category, days=days, recent_views=recent_views
@@ -1106,7 +1183,10 @@ def outliers(
 
 @app.command()
 def batch(
-    input_csv: Annotated[Path, typer.Argument(help="CSV with a 'title' column and options.")],
+    input_csv: Annotated[
+        Path,
+        typer.Argument(help="CSV with a 'title' column and options.", exists=True, dir_okay=False),
+    ],
     out: Annotated[Path, typer.Option(help="Where to write predictions.")] = Path(
         "predictions.csv"
     ),
@@ -1216,9 +1296,14 @@ def doctor(
         if model_is_outdated(model):
             line(False, f"model {model} was trained by an older ytviews with different features: "
                         "retrain it with `ytviews update` (keeps its settings)")  # fmt: skip
+        from .predictor import MODEL_FILE
+
+        if not (model / MODEL_FILE).exists():
+            line(False, f"model {model} has no {MODEL_FILE}: retrain it with `ytviews train`")
         line(not synthetic or None,
-             f"model {model}: trained {meta['created_at'][:10]} on "
-             f"{meta['dataset']['videos']} videos, text={meta.get('text_encoder')}, "
+             f"model {model}: trained {str(meta.get('created_at', '?'))[:10]} on "
+             f"{meta.get('dataset', {}).get('videos', '?')} videos, "
+             f"text={meta.get('text_encoder')}, "
              f"thumbnails={meta.get('image_encoder')}"
              + (" (synthetic data!)" if synthetic else ""))  # fmt: skip
     else:
@@ -1359,7 +1444,10 @@ def monitor_cmd(
     from .predictor import Predictor
 
     p = Predictor.load(model)
-    result = monitor(p, _load_training_frame(db), since)
+    try:
+        result = monitor(p, _load_training_frame(db), since)
+    except ValueError as exc:  # an unreadable --since, a model that doesn't predict views
+        raise typer.BadParameter(str(exc)) from exc
     if as_json:
         typer.echo(json.dumps(summary_dict(result), indent=2, default=str))
         return
@@ -1525,6 +1613,7 @@ def tune(
     seed: int = 0,
 ) -> None:
     """Search hyperparameters on an inner validation split (the test set is never used)."""
+    _check_split(split)
     from .tune import save_config
     from .tune import tune as run_tune
 
@@ -1598,6 +1687,8 @@ def report(
     ] = None,
 ) -> None:
     """Print the evaluation report saved with a model (or export it as a web page)."""
+    if not (model / "meta.json").exists():
+        raise typer.BadParameter(f"no trained model at {model}")
     if html is not None:
         from .report_html import write_html_report
 
@@ -1617,10 +1708,17 @@ def _promote(candidate: Path, model: Path) -> None:
     """
     retired = model.with_name(f".{model.name}-retired")
     if retired.exists():
-        shutil.rmtree(retired)
+        if not model.exists():  # an earlier swap stopped half way: that is the only copy
+            retired.rename(model)
+        else:
+            shutil.rmtree(retired)
     model.rename(retired)
-    candidate.rename(model)
-    shutil.rmtree(retired)
+    try:
+        candidate.rename(model)
+    except OSError:
+        retired.rename(model)  # put the old one back rather than leave no model
+        raise
+    shutil.rmtree(retired, ignore_errors=True)  # swapped: a leftover copy is harmless
 
 
 @app.command()
@@ -1669,7 +1767,7 @@ def update(
         typer.secho("skipped: no YOUTUBE_API_KEY set", fg="yellow")
     else:
         from .collect import refresh as do_refresh
-        from .youtube import QuotaExceeded
+        from .youtube import QuotaExceeded, http_status
 
         client = _client(quota_budget)
         with VideoStore(db) as store:
@@ -1678,6 +1776,10 @@ def update(
                 typer.echo(f"refreshed {n} videos ({client.quota_used} quota units)")
             except QuotaExceeded as exc:
                 typer.secho(f"stopped early: {exc} Kept what was fetched.", fg="yellow")
+            except Exception as exc:  # offline, a bad key...: the offline steps still run
+                if not isinstance(exc, OSError) and http_status(exc) is None:
+                    raise
+                typer.secho(f"skipped: {exc}", fg="yellow")
 
     step("Shorts and thumbnails (no quota)")
     from .collect import detect_shorts, download_thumbnails
@@ -1954,4 +2056,7 @@ def main() -> None:
         app()
     except OutdatedModelError as exc:
         typer.secho(f"Error: {exc} (Or run `ytviews update`.)", fg="red", err=True)
+        raise SystemExit(1) from None
+    except FileNotFoundError as exc:  # no trained model yet, a mistyped --config or CSV...
+        typer.secho(f"Error: {exc}", fg="red", err=True)
         raise SystemExit(1) from None

@@ -376,6 +376,16 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - Saving a model writes every file beside it first and moves them in only when all are
   written, so a save that fails part-way (full disk, a killed `update`) leaves the old model
   whole instead of a mix of new and old files that still loads.
+- Command line: no trained model, a mistyped `--config` or CSV, non-numeric
+  `--recent-views`, an unreadable thumbnail, a bad `--split`/`--target`, a non-ISO
+  `--fetched-at`, a bad `monitor --since` and `report --html` without a model are now one-line
+  errors instead of tracebacks (an unreadable thumbnail used to be scored as none at all).
+  `ytviews synth --db` refuses to delete a database of collected data without `--overwrite`.
+  `refresh` reports running out of quota and keeps what it fetched; `update` carries on with
+  its offline steps when the network or the API key fails. `--recent-views` with
+  `--channel-id` no longer pairs your numbers with the API's upload ages. A model swap that
+  fails part-way puts the old model back, and `doctor` reports a model folder without its
+  network instead of calling it fine (or crashing on a partial `meta.json`).
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
