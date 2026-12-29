@@ -29,6 +29,7 @@ import binascii
 import hmac
 import io
 import logging
+import math
 import os
 import tempfile
 import threading
@@ -39,6 +40,9 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Security
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -68,15 +72,15 @@ ALLOWED_FORMATS = ("JPEG", "PNG", "WEBP")
 class Video(BaseModel):
     title: str = Field(..., min_length=1, max_length=300,
                        examples=["I Survived 100 Days in Minecraft"])  # fmt: skip
-    subscribers: float | None = Field(None, ge=0, examples=[250_000])
+    subscribers: float | None = Field(None, ge=0, le=1e10, examples=[250_000])
     description: str = Field("", max_length=10_000)
     tags: list[Annotated[str, Field(max_length=100)]] = Field([], max_length=100)
     category_id: str = Field("24", max_length=10, description="YouTube category id, e.g. 20")
     duration_s: float | None = Field(None, ge=0, le=86_400 * 2)
     published_at: datetime | None = Field(None, description="Between 2005 and 2100")
     age_days: float = Field(7.0, gt=0, le=3650, description="Predict views N days after upload")
-    channel_video_count: float | None = Field(None, ge=0)
-    channel_total_views: float | None = Field(None, ge=0)
+    channel_video_count: float | None = Field(None, ge=0, le=1e7)
+    channel_total_views: float | None = Field(None, ge=0, le=1e13)
     recent_video_views: list[Annotated[float, Field(ge=0, le=1e12)]] = Field(
         [], max_length=50, description="Recent uploads' views, newest first"
     )
@@ -258,6 +262,13 @@ def create_app(
         **({} if docs else {"docs_url": None, "redoc_url": None, "openapi_url": None}),
     )
     protected = [Depends(require_key)]
+
+    @api.exception_handler(RequestValidationError)
+    async def _invalid(request, exc):
+        # The default handler echoes each bad input back; a JSON Infinity or NaN (which the
+        # parser accepts) can't be written as JSON, so the 422 became a 500
+        detail = _json_safe(jsonable_encoder(exc.errors()))
+        return JSONResponse(status_code=422, content={"detail": detail})
 
     @api.middleware("http")
     async def _no_caching(request, call_next):  # see cache.request
@@ -493,21 +504,26 @@ def create_app(
             if v.thumbnail_path:  # no upload: no thumbnail, not one called "draft"
                 names[v.thumbnail_path] = "draft"
             out = result.to_dict()
+            # only the thumbnail itself is renamed, not text in a title that looks like a path
+            out["changes"] = result.changes(names)
         for key in ("draft", "best"):
             out[key]["thumbnail"] = names.get(out[key].pop("thumbnail_path"))
         for row in out["thumbnails"] or []:
             row["thumbnail"] = names.get(row["thumbnail"], row["thumbnail"])
-        out["changes"] = [_rename(c, names) for c in out["changes"]]
         return out
 
     return api
 
 
-def _rename(text: str, names: dict) -> str:
-    for path, name in names.items():
-        if path:
-            text = text.replace(Path(path).name, name)
-    return text
+def _json_safe(x: Any) -> Any:
+    """``x`` with non-finite floats written as text (JSON has no Infinity or NaN)."""
+    if isinstance(x, float) and not math.isfinite(x):
+        return str(x)
+    if isinstance(x, dict):
+        return {k: _json_safe(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_json_safe(v) for v in x]
+    return x
 
 
 app = create_app()

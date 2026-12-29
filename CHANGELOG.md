@@ -450,6 +450,11 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   or checked-out file's time, not the fetch's) is left out instead of becoming the video's
   latest count; `refresh` updates channels first and videos stalest first, so a run cut
   short by quota carries on where the last one stopped instead of redoing the same videos.
+- API: a JSON `Infinity` or `NaN` in a request is a 422, not a 500 (the error reply echoed
+  the value back, which JSON can't hold); subscribers, channel video count and channel total
+  views have upper limits (an infinite one passed validation); `/plan` names uploaded
+  thumbnails in its changes without rewriting a recommended title that happens to contain
+  a temporary file's name.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
