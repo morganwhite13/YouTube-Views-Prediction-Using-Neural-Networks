@@ -396,6 +396,11 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   with the default instead of breaking the session.
 - `plan --record` refuses a plan from a likes or comments model (its review would compare
   real views with predicted likes).
+- Drift alarm and retrain gate: a model whose live (or training-time) error is not a number
+  is reported as degraded and retrained, instead of "healthy: live error is nanx"; a
+  candidate whose held-out predictions are not numbers is never promoted, even when no
+  videos are shared to compare on; a working candidate replaces a current model whose
+  predictions are not numbers (it used to be kept, with "the retrained one did worse").
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

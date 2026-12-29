@@ -1898,10 +1898,11 @@ def update(
                 typer.echo(f"saved to {model} ({meta['elapsed_s']}s)")
             else:
                 shutil.rmtree(target_dir)
-                typer.secho(
-                    f"kept the current model: the retrained one did worse ({check.verdict})",
-                    fg="yellow",
-                )
+                why = (
+                    "the retrained one did worse" if check.b_finite and np.isfinite(check.mae_b)
+                    else "the retrained one gives predictions that are not numbers"
+                )  # fmt: skip
+                typer.secho(f"kept the current model: {why} ({check.verdict})", fg="yellow")
         else:
             if replacing:
                 _promote(target_dir, model)

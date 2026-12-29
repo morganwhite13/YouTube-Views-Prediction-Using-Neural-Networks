@@ -36,6 +36,7 @@ class Comparison:
     ci_low: float  # 95% interval of mae_b - mae_a (negative = B is better)
     ci_high: float
     note: str = ""  # e.g. why the comparison isn't a fair one
+    b_finite: bool = True  # every prediction of B is a number (checked even when n is 0)
 
     @property
     def diff(self) -> float:
@@ -141,8 +142,10 @@ def gate_candidate(current: Predictor, candidate_dir: str | Path, df: pd.DataFra
     """
     names = ("current", "candidate")
     held_out = pd.read_csv(Path(candidate_dir) / "test_predictions.csv")
-    if "fetched_at" not in held_out:
-        return Comparison(*names, 0, np.nan, np.nan, np.nan, np.nan, "no held-out predictions")
+    if "fetched_at" not in held_out or "pred_median" not in held_out:
+        return Comparison(
+            *names, 0, np.nan, np.nan, np.nan, np.nan, "no held-out predictions", b_finite=False
+        )
     held_out["fetched_at"] = pd.to_datetime(held_out["fetched_at"], utc=True, format="ISO8601")
     df = add_channel_history(df)
     df = df[_unseen(df, _created_at(current))]
@@ -151,13 +154,16 @@ def gate_candidate(current: Predictor, candidate_dir: str | Path, df: pd.DataFra
     )
     rows = rows.sort_values("fetched_at").drop_duplicates("video_id", keep="last")
     rows = rows.reset_index(drop=True)
-    if rows.empty:
-        return Comparison(*names, 0, np.nan, np.nan, np.nan, np.nan)
+    finite = bool(np.isfinite(held_out["pred_median"].to_numpy(dtype=float)).all())
+    if rows.empty:  # nothing shared to compare on, but a diverged candidate still shows
+        return Comparison(*names, 0, np.nan, np.nan, np.nan, np.nan, b_finite=finite)
     mid = current.regressor.quantiles.index(0.5)
     pred_current = np.log1p(current.predict_frame(rows))[:, mid]
     pred_candidate = np.log1p(rows["pred_median"].to_numpy())
     y = log_views(rows["views"].to_numpy())
-    return paired_comparison(y, pred_current, pred_candidate, *names)
+    out = paired_comparison(y, pred_current, pred_candidate, *names)
+    out.b_finite = finite
+    return out
 
 
 def should_promote(result: Comparison) -> bool:
@@ -165,7 +171,10 @@ def should_promote(result: Comparison) -> bool:
 
     A candidate whose error can't be measured (NaN predictions, e.g. training diverged) is
     never promoted: NaN compares False, which would otherwise read as "not clearly worse".
+    A measurable candidate always replaces a current model whose error can't be measured.
     """
-    if result.n and not (np.isfinite(result.mae_b) and np.isfinite(result.ci_low)):
+    if not result.b_finite or (result.n and not np.isfinite(result.mae_b)):
         return False
+    if result.n and not np.isfinite(result.mae_a):
+        return True
     return not (result.n >= MIN_VIDEOS and result.ci_low > 0)

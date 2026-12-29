@@ -36,9 +36,12 @@ class MonitorResult:
             return "no new videos yet"
         if not self.reference:
             return "no training-time reference to compare with"
+        live, ref = self.live["mae_log"], self.reference["mae_log"]
+        if not (np.isfinite(live) and np.isfinite(ref)):  # NaN > 1.25 is False: not "healthy"
+            return "degraded: the error could not be measured (predictions not finite); retrain"
         if self.in_sample:
             return "not a fair test: the model was trained on some of these videos"
-        ratio = self.live["mae_log"] / self.reference["mae_log"]
+        ratio = live / ref
         if self.n_videos < 30:
             return f"too few new videos ({self.n_videos}) to judge; keep collecting"
         if ratio > DEGRADED_RATIO:
