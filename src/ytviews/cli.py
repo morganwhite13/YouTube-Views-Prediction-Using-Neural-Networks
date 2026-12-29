@@ -360,17 +360,23 @@ def train(
         from .tune import load_config
 
         cfg = load_config(config)
-        tuned = json.loads(config.read_text(encoding="utf-8")).get("tuned_with", {})
-        if tuned and (tuned.get("split") != split or tuned.get("test_size") != test_size):
-            typer.secho(
-                f"Warning: {config} was tuned with split={tuned.get('split')}, test_size="
-                f"{tuned.get('test_size')}; training with split={split}, test_size={test_size} "
-                "may test on rows the tuning was scored on.",
-                fg="yellow",
-            )
     # flags given on the command line win over the config file; unset ones keep its values
     overrides = {"ensemble": ensemble, "epochs": epochs, "hidden": hidden, "seed": seed}
     cfg = dataclasses.replace(cfg, **{k: v for k, v in overrides.items() if v is not None})
+    if config is not None:
+        tuned = json.loads(config.read_text(encoding="utf-8")).get("tuned_with", {})
+        now = {"split": split, "test_size": test_size, "target": target,
+               "all_snapshots": all_snapshots}  # fmt: skip
+        if split != "time":  # the seed draws the channel / random split (time ignores it)
+            now["split_seed"] = cfg.seed
+        differ = {k: (tuned[k], v) for k, v in now.items() if k in tuned and tuned[k] != v}
+        if differ:
+            said = ", ".join(f"{k}={a} (now {b})" for k, (a, b) in differ.items())
+            typer.secho(
+                f"Warning: {config} was tuned with {said}; this training may test on rows the "
+                "tuning was scored on.",
+                fg="yellow",
+            )
     meta = run_experiment(
         df,
         out,
@@ -1625,7 +1631,9 @@ def tune(
         df, n_trials=trials, split=split, test_size=test_size, text_encoder=encoder,
         image_encoder=image_encoder, seed=seed, log=typer.echo,
     )  # fmt: skip
-    save_config(best, out, split=split, test_size=test_size)
+    # everything that decides which rows the tuning scored on, so `train` can warn on a mismatch
+    save_config(best, out, split=split, test_size=test_size, split_seed=best.seed,
+                target="views", all_snapshots=True)  # fmt: skip
     table.to_csv(out.with_suffix(".trials.csv"), index=False)
     typer.echo(table.head(5).to_string(index=False, float_format=lambda v: f"{v:.4g}"))
     typer.echo(f"\nBest config written to {out}; use it with `ytviews train --config {out}`")

@@ -416,6 +416,10 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   30 days" now suggests "Is iPhone 17 Actually Worth It?", not "Is The iPhone 17 for 30 Days
   Actually Worth It?"); batch CSVs read `history_as_of_publish` yes/no like the other
   yes/no columns (it failed with a float error).
+- `tune` records everything that decides which rows it scored on (split, test size, split
+  seed, target, snapshots), and `train --config` warns when any differ: `train --split
+  channel --seed 7` on a config tuned with seed 42 used to test, silently, on channels the
+  tuning was scored on.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
