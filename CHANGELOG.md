@@ -478,6 +478,11 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   hashes, so a thumbnail re-downloaded mid-run is never cached under another image's key;
   when OCR fails on a readable thumbnail its text counts as unknown (the thumbnail as
   missing) rather than "no text", and it is tried once per run instead of once per row.
+- Evaluation: backtest folds split videos published at the same moment (date-only imports)
+  at a fold edge, so a whole tied day no longer lands in training and leaves the next fold
+  empty or lopsided (folds with distinct publish times are unchanged); `ytviews benchmark`
+  skips a split that can't be trained (a channel split with too few channels) and still
+  writes `REAL_RESULTS.md` for the others, noting the skipped one.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

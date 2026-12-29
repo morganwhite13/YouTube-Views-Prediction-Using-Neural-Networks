@@ -21,6 +21,22 @@ from .pipeline import _choose_blend_weight, _fit_gbm, _fit_regressor, _lightgbm_
 from .train import BlendedRegressor, TrainConfig
 
 
+def _up_to(df: pd.DataFrame, published: pd.Series, edge, fraction: float) -> np.ndarray:
+    """Rows of the videos before a fold edge: those published before it, then videos published
+    exactly at it (in id order) while the rows so far are under ``fraction`` of all rows. With
+    distinct publish times that is everything up to the edge; with ties (date-only imports) a
+    whole day no longer lands on one side and leaves a fold empty or lopsided."""
+    mask = (published < edge).to_numpy().copy()
+    target, count = fraction * len(df), int(mask.sum())
+    tied = df.loc[published == edge, "video_id"]
+    for vid, n in tied.value_counts().sort_index().items():
+        if count >= target:
+            break
+        mask |= (df["video_id"] == vid).to_numpy()
+        count += int(n)
+    return mask
+
+
 def backtest(
     df: pd.DataFrame,
     *,
@@ -46,13 +62,15 @@ def backtest(
     config = replace(config or TrainConfig(), ensemble=(config.ensemble if config else 2))
     df = add_channel_history(df).reset_index(drop=True)
     published = df.groupby("video_id")["published_at"].transform("min")
-    edges = published.quantile(np.linspace(start, 1.0, folds + 1)).to_list()
+    fractions = np.linspace(start, 1.0, folds + 1)
+    edges = published.quantile(fractions).to_list()
+    before = [_up_to(df, published, e, f) for e, f in zip(edges, fractions, strict=True)]
     gbm_ok = _lightgbm_available()
     rows = []
     for k in range(folds):
         lo, hi = edges[k], edges[k + 1]
-        train = df[published <= lo].reset_index(drop=True)
-        test = df[(published > lo) & (published <= hi)].reset_index(drop=True)
+        train = df[before[k]].reset_index(drop=True)
+        test = df[before[k + 1] & ~before[k]].reset_index(drop=True)
         if len(test) < 10 or train["video_id"].nunique() < 30:
             log(f"fold {k + 1}: skipped (too little data)")
             continue

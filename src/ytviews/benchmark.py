@@ -135,13 +135,23 @@ def run_benchmark(
     """Train one model per split into ``out_dir/<split>`` and write ``REAL_RESULTS.md``."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    metas = {}
+    metas, skipped = {}, {}
     for split in splits:
         log(f"\n== Training with the {split} split")
-        metas[split] = run_experiment(
-            df, out_dir / split, split=split, text_encoder=text_encoder,
-            image_encoder=image_encoder, config=config, log=log,
-        )  # fmt: skip
+        try:
+            metas[split] = run_experiment(
+                df, out_dir / split, split=split, text_encoder=text_encoder,
+                image_encoder=image_encoder, config=config, log=log,
+            )  # fmt: skip
+        except ValueError as exc:  # e.g. a channel split with too few channels: keep the rest
+            log(f"skipped the {split} split: {exc}")
+            skipped[split] = str(exc)
+    if not metas:
+        raise ValueError("no split could be trained: " + "; ".join(skipped.values()))
+    text = render_results(dataset_summary(df), metas)
+    if skipped:
+        text += "\n" + "\n".join(f"- The {s} split was skipped: {why}"
+                                 for s, why in skipped.items()) + "\n"  # fmt: skip
     path = out_dir / "REAL_RESULTS.md"
-    path.write_text(render_results(dataset_summary(df), metas), encoding="utf-8")
+    path.write_text(text, encoding="utf-8")
     return path
