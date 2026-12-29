@@ -455,6 +455,12 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   views have upper limits (an infinite one passed validation); `/plan` names uploaded
   thumbnails in its changes without rewriting a recommended title that happens to contain
   a temporary file's name.
+- Early-views forecast and digest: a forecast only hours ahead has a narrow range (it kept
+  the width fitted for 50% further on, while its median already stayed near the views just
+  seen); a live video without a publish time is dated from the video's own clock (`as_of`),
+  not today's; the digest says when its upload forecasts are uncalibrated, as the channel
+  report and CLI do; a digest for a past period estimates each video's subscribers from
+  channel snapshots on or before its end, not from growth measured after it.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

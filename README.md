@@ -313,7 +313,7 @@ PyTorch models themselves.
 * **Early-views forecast:** how much of an early lead or lag persists is measured on held-out
   videos that were fetched at two ages (`ytviews refresh` creates these), and very early
   surprises count for less. A forecast only hours ahead stays next to the views just seen,
-  then moves to the measured persistence. On the synthetic data, calibrated on half of the
+  with a narrow range, then moves to the measured persistence and its width. On the synthetic data, calibrated on half of the
   held-out videos and scored on the other half (121 pairs, the early snapshot mostly under
   3.2 days), the forecast's log error is 0.141, against 0.536 for the model without the
   early views and 0.147 for assuming the early lead stays exactly as it is; its p10–p90

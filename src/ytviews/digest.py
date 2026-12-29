@@ -101,6 +101,21 @@ def _channel_stats_as_of(rows: pd.DataFrame, end: pd.Timestamp) -> pd.DataFrame:
     return rows
 
 
+def _subscribers_as_of(rows: pd.DataFrame) -> pd.DataFrame:
+    """``rows`` with subscribers at publish estimated again from the channel snapshots they
+    carry (after :func:`_channel_stats_as_of`, none later than the period)."""
+    from .store import subscribers_at_publish
+
+    rows = rows.copy()
+    snaps = rows.loc[rows["channel_fetched_at"].notna(),
+                     ["channel_id", "channel_fetched_at", "subscribers_at_fetch"]]  # fmt: skip
+    snaps = snaps.rename(columns={"subscribers_at_fetch": "subscribers"})
+    snaps = snaps.drop_duplicates(["channel_id", "channel_fetched_at"])
+    rows["subscribers"] = rows["subscribers_at_fetch"]  # a single snapshot: its count
+    rows["subscribers"] = subscribers_at_publish(rows, snaps.sort_values("channel_fetched_at"))
+    return rows
+
+
 def views_gained(
     df: pd.DataFrame, channel_id: str, start: pd.Timestamp, max_baseline_age=None
 ) -> tuple[float, int]:
@@ -146,10 +161,13 @@ def weekly_digest(
     end = pd.Timestamp(end) if end is not None else rows["fetched_at"].max()
     end = end if end.tzinfo else end.tz_localize("UTC")
     start = end - timedelta(days=days)
+    later_sizes = "channel_fetched_at" in rows and bool((rows["channel_fetched_at"] > end).any())
     rows = rows[rows["fetched_at"] <= end]  # nothing measured after the period counts
     if rows.empty:
         raise ValueError(f"no snapshots of channel {channel_id} on or before {end:%Y-%m-%d}")
     rows = _channel_stats_as_of(rows, end)
+    if later_sizes:  # subscribers at publish were interpolated towards sizes after the period
+        rows = _subscribers_as_of(rows)
     latest = rows.sort_values("fetched_at").drop_duplicates("video_id", keep="last")
     latest = latest.sort_values("published_at")
     name = channel_name(latest, channel_id)
@@ -193,6 +211,9 @@ def weekly_digest(
                     f"| {_cell(r.title)} | {r.age_days:.1f} d | {_fmt(r.views)} | "
                     f"{r.pace:.2f}x | {_fmt(r.median)} ({_fmt(r.low)}-{_fmt(r.high)}) |"
                 )
+            if not live["calibrated"].all():
+                out.append("_No snapshot pairs to calibrate against yet: these forecasts "
+                           "assume each upload keeps its current pace._")  # fmt: skip
             out.append("")
 
     recent_ids = set(latest.loc[latest["published_at"] >= end - timedelta(days=RECENT_DAYS),

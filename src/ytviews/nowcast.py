@@ -30,7 +30,7 @@ and keeps the model's own range; ``calibrated`` is then False and callers should
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -171,7 +171,8 @@ def track(
     if video.published_at is None:  # a live video: published observed_age_days ago, not "now"
         # (otherwise it is scored as a planned upload: publish hour and weekday of the current
         # time, and counted as one more upload on the channel)
-        published = datetime.now(timezone.utc) - timedelta(days=float(observed_age_days))
+        # by the video's own clock: a snapshot's (as_of) or now
+        published = video._now() - timedelta(days=float(observed_age_days))
         video = replace(video, published_at=published)
     now = replace(video, age_days=float(observed_age_days))
     m1 = float(reg.predict(feats.transform(pd.DataFrame([now.to_row()])))[0])
@@ -184,7 +185,12 @@ def track(
     median = np.log1p(base["median"].to_numpy()) + shift
     if nc.get("spread") and nc.get("resid_qz"):  # range widens with how far ahead it reaches
         s0, s1 = nc["spread"]
-        scale = s0 + s1 * np.log(np.asarray(future, float) / observed_age_days)
+        scale = s0 + s1 * ahead
+        if nc.get("form") == RAMP:  # the fit says nothing below log(MIN_RATIO), as for the
+            # median: ramp the range in from its narrowest, or a forecast hours ahead keeps
+            # the width of one 50% further on
+            w = np.clip(ahead / np.log(MIN_RATIO), 0.0, 1.0)
+            scale = MIN_SPREAD + w * (scale - MIN_SPREAD)
         low, high = median + nc["resid_qz"][0] * scale, median + nc["resid_qz"][1] * scale
     elif nc.get("resid_q"):  # models saved before the scaled range: one fixed width
         low, high = median + nc["resid_q"][0], median + nc["resid_q"][1]
