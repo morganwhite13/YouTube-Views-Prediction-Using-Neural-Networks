@@ -112,6 +112,20 @@ def _chunks(items: list[str], size: int) -> Iterator[list[str]]:
         yield items[i : i + size]
 
 
+def is_network_error(exc: BaseException) -> bool:
+    """A transport failure (offline, DNS, TLS, a reset): httplib2's errors are not OSErrors."""
+    return (
+        isinstance(exc, OSError)
+        or type(exc).__module__.split(".")[0] in _TRANSPORT_MODULES
+        or type(exc).__name__ == "TransportError"  # google.auth.exceptions
+    )
+
+
+def is_api_failure(exc: BaseException) -> bool:
+    """An error from reaching the API at all: an HTTP error (a bad key, 403) or the network."""
+    return http_status(exc) is not None or is_network_error(exc)
+
+
 def http_status(exc: BaseException) -> int | None:
     """The HTTP status of an API error (googleapiclient's HttpError), else None."""
     status = getattr(getattr(exc, "resp", None), "status", None)
@@ -181,11 +195,7 @@ class YouTubeClient:
                 )
                 # Without an HTTP status, only transport failures are worth a back-off; bugs
                 # and permanent errors (revoked credentials: RefreshError) surface at once.
-                network = status is None and (
-                    isinstance(exc, OSError)
-                    or type(exc).__module__.split(".")[0] in _TRANSPORT_MODULES
-                    or type(exc).__name__ == "TransportError"  # google.auth.exceptions
-                )
+                network = status is None and is_network_error(exc)
                 retriable = rate_limited or network or status in (429, 500, 502, 503, 504)
                 if not retriable or attempt == self.max_retries:
                     raise

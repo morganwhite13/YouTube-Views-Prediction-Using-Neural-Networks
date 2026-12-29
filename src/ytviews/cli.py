@@ -65,9 +65,11 @@ def collect(
     category: Annotated[
         str | None, typer.Option(help="Restrict trending/search to a category.")
     ] = None,
-    videos_per_channel: int = 50,
+    videos_per_channel: Annotated[int, typer.Option(min=1)] = 50,
     language: Annotated[str, typer.Option(help="Keep videos in this language ('' = any).")] = "en",
-    quota_budget: Annotated[int, typer.Option(help="Stop before using this many units.")] = 9000,
+    quota_budget: Annotated[
+        int, typer.Option(min=1, help="Stop before using this many units.")
+    ] = 9000,
     skip_fresh_days: Annotated[
         float, typer.Option(help="Skip channels collected less than this many days ago.")
     ] = 1.0,
@@ -81,17 +83,23 @@ def collect(
         collect_trending,
     )
     from .store import VideoStore
-    from .youtube import QuotaExceeded
+    from .youtube import QuotaExceeded, is_api_failure
 
     channels = list(channel or []) + (DEFAULT_SEED_CHANNELS if seed_channels else [])
     if not (channels or trending or query):
         raise typer.BadParameter(
             "choose at least one of --channel, --seed-channels, --trending, --query"
         )
+    if region and not trending:
+        raise typer.BadParameter("--region only applies to --trending")
+    if category and not (trending or query):
+        raise typer.BadParameter("--category only applies to --trending and --query")
     client = _client(quota_budget)
     filters = {"language": language or None, "progress": typer.echo}
     total = 0
+    failed = None
     with VideoStore(db) as store:
+        before = store.counts()["snapshots"]
         try:
             if channels:
                 total += collect_channels(
@@ -124,10 +132,19 @@ def collect(
                 )
         except QuotaExceeded as exc:
             typer.secho(f"Stopped early: {exc}", fg="yellow")
+        except Exception as exc:  # a bad key or no network: say so, keep what was stored
+            if not is_api_failure(exc):
+                raise
+            failed = exc
         counts = store.counts()
+    # counted from the store: a run cut short still stored the videos it fetched
+    total = counts["snapshots"] - before
     typer.echo(
         f"Stored {total} video snapshots using {client.quota_used} quota units. DB: {counts}"
     )
+    if failed is not None:
+        typer.secho(f"Stopped: couldn't reach the YouTube API ({failed})", fg="red", err=True)
+        raise typer.Exit(1)
 
 
 @app.command()
@@ -138,16 +155,25 @@ def refresh(
     """Re-fetch stats for all stored videos (adds a snapshot; builds growth curves)."""
     from .collect import refresh as do_refresh
     from .store import VideoStore
-    from .youtube import QuotaExceeded
+    from .youtube import QuotaExceeded, is_api_failure
 
     client = _client(quota_budget)
+    failed = None
     with VideoStore(db) as store:
         try:
             n = do_refresh(client, store)
             typer.echo(f"Refreshed {n} videos using {client.quota_used} quota units.")
         except QuotaExceeded as exc:
             typer.secho(f"Stopped early: {exc} Kept what was fetched.", fg="yellow")
+        except Exception as exc:  # a bad key or no network
+            if not is_api_failure(exc):
+                raise
+            failed = exc
         typer.echo(str(store.counts()))
+    if failed is not None:
+        typer.secho(f"Stopped: couldn't reach the YouTube API ({failed}). Kept what was "
+                    "fetched.", fg="red", err=True)  # fmt: skip
+        raise typer.Exit(1)
 
 
 @app.command("import-legacy")
@@ -1135,6 +1161,8 @@ def _review_plans(db: Path, model: Path):
         predictor = Predictor.load(model)
     except FileNotFoundError:
         predictor = None
+    if predictor is not None and predictor.target != "views":
+        predictor = None  # plans are views; those without a stored trajectory stay unscored
     try:
         with VideoStore(db) as store:
             return review_plans(predictor, store, _load_training_frame(db, all_snapshots=False))
@@ -1209,7 +1237,13 @@ def batch(
 
     p = Predictor.load(model)
     try:
-        result = predict_table(p, pd.read_csv(input_csv, dtype={"category_id": str}))
+        table = pd.read_csv(input_csv, dtype={"category_id": str})
+    except (pd.errors.EmptyDataError, pd.errors.ParserError, UnicodeDecodeError) as exc:
+        raise typer.BadParameter(f"can't read {input_csv} as CSV: {exc}") from exc
+    if table.empty:
+        raise typer.BadParameter(f"{input_csv} has no rows to predict")
+    try:
+        result = predict_table(p, table)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     result.to_csv(out, index=False)
@@ -1274,14 +1308,22 @@ def doctor(
     )
     line(True if has_llm_key else None, llm_msg)
 
+    counts = None
     if db.exists():
+        import sqlite3
+
         from .images import thumbnail_dir_for
         from .nowcast import snapshot_pairs
         from .store import VideoStore
 
-        with VideoStore(db) as store:
-            counts = store.counts()
-            pairs = len(snapshot_pairs(store.load_dataset(all_snapshots=True))[0])
+        try:
+            with VideoStore(db) as store:
+                counts = store.counts()
+                pairs = len(snapshot_pairs(store.load_dataset(all_snapshots=True))[0])
+        except sqlite3.Error as exc:
+            line(False, f"database {db} can't be read ({exc}): is it a ytviews database?")
+            counts = None
+    if counts is not None:
         line(counts["videos"] >= 300 or None,
              f"database {db}: {counts['videos']} videos, {counts['channels']} channels"
              + ("" if counts["videos"] >= 300 else " (aim for 300+ before training)"))  # fmt: skip
@@ -1294,28 +1336,46 @@ def doctor(
         line(n_thumbs > 0 or None,
              f"{n_thumbs} thumbnails downloaded"
              + ("" if n_thumbs else ": run `ytviews thumbnails`"))  # fmt: skip
-    else:
+    elif not db.exists():
         line(None, f"no database at {db} yet: run `ytviews collect` (or `ytviews demo`)")
 
+    meta = None
     if (model / "meta.json").exists():
         from .predictor import model_is_outdated
 
-        meta = json.loads((model / "meta.json").read_text(encoding="utf-8"))
+        try:
+            meta = json.loads((model / "meta.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:  # e.g. a save interrupted mid-write
+            meta = None
+            line(False, f"model {model}: meta.json is damaged ({exc}); retrain it with "
+                        "`ytviews train`")  # fmt: skip
+    if meta is not None:
         synthetic = meta.get("dataset", {}).get("synthetic")
-        if model_is_outdated(model):
+        outdated = model_is_outdated(model)
+        if outdated:
             line(False, f"model {model} was trained by an older ytviews with different features: "
                         "retrain it with `ytviews update` (keeps its settings)")  # fmt: skip
         from .predictor import MODEL_FILE
 
         if not (model / MODEL_FILE).exists():
             line(False, f"model {model} has no {MODEL_FILE}: retrain it with `ytviews train`")
+        elif not outdated:  # actually load it: a missing extra (lightgbm...) only shows here
+            from .predictor import Predictor
+
+            try:
+                Predictor.load(model)
+            except ImportError as exc:
+                name = getattr(exc, "name", None) or exc
+                line(False, f"model {model} needs a package that isn't installed ({name})")
+            except Exception as exc:  # noqa: BLE001 - whatever stops it loading is the finding
+                line(False, f"model {model} can't be loaded: {exc}")
         line(not synthetic or None,
              f"model {model}: trained {str(meta.get('created_at', '?'))[:10]} on "
              f"{meta.get('dataset', {}).get('videos', '?')} videos, "
              f"text={meta.get('text_encoder')}, "
              f"thumbnails={meta.get('image_encoder')}"
              + (" (synthetic data!)" if synthetic else ""))  # fmt: skip
-    else:
+    elif not (model / "meta.json").exists():
         line(None, f"no model at {model}: run `ytviews train`")
     if problems:
         raise typer.Exit(1)
@@ -1333,7 +1393,13 @@ def models(
 
     rows = []
     for meta_path in sorted(directory.glob("*/meta.json")):
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        if meta_path.parent.name.startswith("."):
+            continue  # update's working folders (.default-candidate, ...), not models
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            typer.secho(f"{meta_path.parent.name}: meta.json is damaged, skipped", fg="yellow")
+            continue
         ours = meta.get("metrics", {}).get(OURS_NAME) or meta.get("metrics", {}).get(
             "neural net (ours)", {}
         )
@@ -1778,34 +1844,42 @@ def update(
         typer.secho("skipped: no YOUTUBE_API_KEY set", fg="yellow")
     else:
         from .collect import refresh as do_refresh
-        from .youtube import QuotaExceeded, http_status
+        from .youtube import QuotaExceeded, is_api_failure
 
-        client = _client(quota_budget)
-        with VideoStore(db) as store:
-            try:
-                n = do_refresh(client, store)
-                typer.echo(f"refreshed {n} videos ({client.quota_used} quota units)")
-            except QuotaExceeded as exc:
-                typer.secho(f"stopped early: {exc} Kept what was fetched.", fg="yellow")
-            except Exception as exc:  # offline, a bad key...: the offline steps still run
-                if not isinstance(exc, OSError) and http_status(exc) is None:
-                    raise
-                typer.secho(f"skipped: {exc}", fg="yellow")
+        try:
+            client = _client(quota_budget)
+        except typer.BadParameter as exc:  # the youtube extra isn't installed: still go on
+            client = None
+            typer.secho(f"skipped: {exc}", fg="yellow")
+        if client is not None:
+            with VideoStore(db) as store:
+                try:
+                    n = do_refresh(client, store)
+                    typer.echo(f"refreshed {n} videos ({client.quota_used} quota units)")
+                except QuotaExceeded as exc:
+                    typer.secho(f"stopped early: {exc} Kept what was fetched.", fg="yellow")
+                except Exception as exc:  # offline, a bad key...: the offline steps still run
+                    if not is_api_failure(exc):
+                        raise
+                    typer.secho(f"skipped: {exc}", fg="yellow")
 
     step("Shorts and thumbnails (no quota)")
     from .collect import detect_shorts, download_thumbnails
     from .images import thumbnail_dir_for
 
     with VideoStore(db) as store:
-        try:
-            if not enrich:
-                raise OSError("--no-enrich")
-            counts = detect_shorts(store)
-            typer.echo(f"Shorts check: {counts}")
-            ok, failed = download_thumbnails(store, thumbnail_dir_for(db))
-            typer.echo(f"thumbnails: {ok} new, {failed} failed")
-        except OSError as exc:  # offline: the model falls back gracefully without these
-            typer.secho(f"skipped: {exc}", fg="yellow")
+        if not enrich:
+            typer.echo("skipped (--no-enrich)")
+        else:  # each on its own: youtube.com blocked doesn't stop thumbnails from i.ytimg.com
+            try:
+                typer.echo(f"Shorts check: {detect_shorts(store)}")
+            except OSError as exc:  # offline: the model falls back gracefully without these
+                typer.secho(f"Shorts check skipped: {exc}", fg="yellow")
+            try:
+                ok, failed = download_thumbnails(store, thumbnail_dir_for(db))
+                typer.echo(f"thumbnails: {ok} new, {failed} failed")
+            except OSError as exc:
+                typer.secho(f"thumbnails skipped: {exc}", fg="yellow")
 
     step("Checking the model")
     df_all = _load_training_frame(db)

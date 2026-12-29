@@ -483,6 +483,20 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   empty or lopsided (folds with distinct publish times are unchanged); `ytviews benchmark`
   skips a split that can't be trained (a channel split with too few channels) and still
   writes `REAL_RESULTS.md` for the others, noting the skipped one.
+- Command line:
+  - `collect` and `refresh` say "couldn't reach the YouTube API" (exit 1) for a bad key or
+    no network instead of a traceback, and `collect` counts what it stored before a quota
+    stop (it printed "Stored 0").
+  - `collect` refuses `--videos-per-channel 0` (it marked channels collected without
+    storing any), `--quota-budget 0`, and `--region` / `--category` without a source that
+    uses them.
+  - `update` keeps going when offline (httplib2's errors are not OSErrors) or without the
+    `youtube` extra, tries thumbnails even when youtube.com is blocked, and no longer ends
+    in a usage error after reviewing plans with a likes or comments model.
+  - `doctor` reports a damaged `meta.json`, a file that isn't a database and a model that
+    can't load (a missing package) as FAIL lines; `models` skips `update`'s hidden working
+    folders and damaged ones.
+  - `batch` says a CSV has no rows instead of a KeyError.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
