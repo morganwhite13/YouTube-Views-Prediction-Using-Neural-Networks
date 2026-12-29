@@ -423,6 +423,10 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - `--encoder sbert-ft` with a likes or comments target fine-tunes only on videos whose count
   is public; hidden counts were trained toward "an average title", pulling real titles'
   embeddings toward the mean.
+- Training with `augmented_weight: 0` no longer turns the network into NaN: a batch of
+  augmented rows only (weight 0/0) is skipped. The blended range applies the same minimum
+  half-width at prediction time as in calibration, so a side the network's calibration
+  collapsed no longer gives a range that ends at the median.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

@@ -34,6 +34,7 @@ class BlendedRegressor:
         interval_adjust: float = 0.0,
         interval_scale: tuple[float, float] | None = None,
         age_floor: float | None = None,
+        half_width_floor: tuple[float, float] | None = None,
     ) -> None:
         self.nn = nn
         self.gbm = gbm  # a fitted lightgbm.LGBMRegressor
@@ -49,6 +50,11 @@ class BlendedRegressor:
         # curve: gbm(x) + nn(x) - nn(x at the floor). That is continuous at the floor and still
         # rises with age. None (models saved before this): LightGBM is used as it is.
         self.age_floor = age_floor
+        # The least half-width (log units) the range is stretched from, as in calibration;
+        # None (models saved before this): the network's half-widths as they are.
+        self.half_width_floor = (
+            None if half_width_floor is None else tuple(map(float, half_width_floor))
+        )
 
     @property
     def quantiles(self) -> tuple[float, ...]:
@@ -69,9 +75,13 @@ class BlendedRegressor:
             blended = q[:, m]
         if calibrated and self.interval_scale is not None:
             s_lo, s_hi = self.interval_scale
+            lo, hi = q[:, m : m + 1] - q[:, :m], q[:, m + 1 :] - q[:, m : m + 1]
+            floor = getattr(self, "half_width_floor", None)
+            if floor is not None:  # a side the network's own calibration collapsed
+                lo, hi = np.maximum(lo, floor[0]), np.maximum(hi, floor[1])
             out = np.repeat(blended[:, None], q.shape[1], axis=1)
-            out[:, :m] -= s_lo * (q[:, m : m + 1] - q[:, :m])
-            out[:, m + 1 :] += s_hi * (q[:, m + 1 :] - q[:, m : m + 1])
+            out[:, :m] -= s_lo * lo
+            out[:, m + 1 :] += s_hi * hi
             return out
         q = q + (blended - q[:, m])[:, None]
         if calibrated and self.interval_adjust:

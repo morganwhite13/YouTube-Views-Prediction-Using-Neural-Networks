@@ -97,16 +97,16 @@ MIN_BLEND_ROWS = 10  # inner-split rows needed to choose a blend weight and cali
 def _choose_blend_weight(train, split, features, config, log, context_dropout, target="views"):
     """Pick the network/LightGBM mix on an inner split of the training data.
 
-    Returns ``(weight, interval_scale)``. The network's range is calibrated for the network
-    alone; the blended median is usually more accurate, so the range is re-calibrated on the
-    same inner split (see :func:`_calibrate_blend`).
+    Returns ``(weight, interval_scale, half_width_floor)``. The network's range is calibrated
+    for the network alone; the blended median is usually more accurate, so the range is
+    re-calibrated on the same inner split (see :func:`_calibrate_blend`).
     """
     itr, iva = split_frame(train, split, test_size=0.2, seed=config.seed)
     if len(iva) < MIN_BLEND_ROWS or len(itr) < MIN_BLEND_ROWS:
         # e.g. most videos share the newest publish date, so a time split leaves nothing
         # after the cutoff: no basis for a mix or its range. Use the network alone.
         log(f"Too few rows for an inner validation split ({len(iva)}); using the network alone")
-        return 1.0, None
+        return 1.0, None, None
     inner, val = train.iloc[itr].reset_index(drop=True), train.iloc[iva].reset_index(drop=True)
     # Features fitted on the inner rows only, as the final model's are fitted without the test
     # rows: otherwise the encoders, scalers and category ids have seen the validation rows,
@@ -131,7 +131,17 @@ def _choose_blend_weight(train, split, features, config, log, context_dropout, t
         f"network alone {errors[1.0]:.3f}, LightGBM alone {errors[0.0]:.3f})"
     )
     blended = best * p_nn + (1 - best) * p_gbm
-    return float(best), _calibrate_blend(nn.predict_quantiles(x_val), blended, y_val, nn.quantiles)
+    q = nn.predict_quantiles(x_val)
+    scale = _calibrate_blend(q, blended, y_val, nn.quantiles)
+    return float(best), scale, _half_width_floor(q, nn.quantiles)
+
+
+def _half_width_floor(q, quantiles) -> tuple[float, float]:
+    """A tenth of the typical lower and upper half-width (log units): the least a row's range
+    is stretched from, in calibration and in prediction alike (see :func:`_calibrate_blend`)."""
+    mid = quantiles.index(0.5)
+    lo, hi = q[:, mid] - q[:, 0], q[:, -1] - q[:, mid]
+    return max(0.1 * float(np.median(lo)), 1e-6), max(0.1 * float(np.median(hi)), 1e-6)
 
 
 def _calibrate_blend(q, blended, y, quantiles) -> tuple[float, float]:
@@ -148,8 +158,10 @@ def _calibrate_blend(q, blended, y, quantiles) -> tuple[float, float]:
     # Floor each half-width at a tenth of its typical size: where the network's calibration
     # collapsed a side to (almost) nothing, dividing by it would give factors in the millions
     # and stretch every other row's range with them. (On the bundled data it never binds.)
-    r_lo = (blended - y) / np.maximum(lo, max(0.1 * float(np.median(lo)), 1e-6))
-    r_hi = (y - blended) / np.maximum(hi, max(0.1 * float(np.median(hi)), 1e-6))
+    # Prediction applies the same floor, or such a row would get a zero-width side.
+    f_lo, f_hi = _half_width_floor(q, quantiles)
+    r_lo = (blended - y) / np.maximum(lo, f_lo)
+    r_hi = (y - blended) / np.maximum(hi, f_hi)
     n = len(y)
 
     def level(miss: float) -> float:
@@ -227,14 +239,20 @@ def run_experiment(
     weight = 1.0
     if blend and _lightgbm_available():
         log("Choosing the network/LightGBM blend on an inner split...")
-        weight, scale = _choose_blend_weight(
+        weight, scale, floor = _choose_blend_weight(
             train, split, features, config, log, context_dropout, target
         )
         gbm = _fit_gbm(
             train, features, config.seed, context_dropout, config.augmented_weight, target
         )
         reg = BlendedRegressor(
-            nn, gbm, features, weight, interval_scale=scale, age_floor=features.age_floor
+            nn,
+            gbm,
+            features,
+            weight,
+            interval_scale=scale,
+            age_floor=features.age_floor,
+            half_width_floor=floor,
         )
     q = reg.predict_quantiles(x_test)
     results = {OURS_NAME: regression_metrics(y_test, q[:, mid], (q[:, 0], q[:, -1]))}
@@ -294,7 +312,7 @@ def run_experiment(
             )
             final_reg = BlendedRegressor(
                 final_reg, gbm, final_features, weight, interval_scale=scale,
-                age_floor=final_features.age_floor,
+                age_floor=final_features.age_floor, half_width_floor=floor,
             )  # fmt: skip
         trained_on = "all data"
         if nowcast is not None:

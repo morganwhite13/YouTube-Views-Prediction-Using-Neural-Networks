@@ -157,7 +157,7 @@ class NeuralRegressor:
             order = rng.permutation(tr)
             for start in range(0, len(order), cfg.batch_size):
                 idx = order[start : start + cfg.batch_size]
-                if len(idx) < 2:  # skip a trailing batch of one
+                if len(idx) < 2 or not weight[idx].any():  # one row, or all weighted 0 (0/0)
                     continue
                 pred = model(_to_tensors(inputs, idx))
                 loss = pinball_loss(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import os
 from datetime import datetime, timedelta, timezone
@@ -77,7 +78,13 @@ def test_predicted_views_never_fall_as_a_video_ages(predictor, video, ages):
 @SETTINGS
 @given(video=videos)
 def test_video_json_round_trips(video):
-    assert VideoInput.from_json(video.to_json()) == video
+    back = VideoInput.from_json(video.to_json())
+    # same instant: a local time in a DST gap (03:00 the night clocks jump) compares unequal
+    # to that instant in any other zone (PEP 495), though the offset kept is the right one
+    if video.published_at is not None:
+        assert back.published_at.timestamp() == video.published_at.timestamp()
+        back = dataclasses.replace(back, published_at=video.published_at)
+    assert back == video
 
 
 @settings(max_examples=max(EXAMPLES // 3, 5), deadline=None,

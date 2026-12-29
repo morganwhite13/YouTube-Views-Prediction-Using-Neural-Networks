@@ -70,7 +70,7 @@ def backtest(
             # fold's training data, LightGBM extended below its youngest training age
             weight = blend_weight
             if weight is None:
-                weight, _ = _choose_blend_weight(
+                weight, *_ = _choose_blend_weight(
                     train, "time", features, config, lambda _: None, 0.3
                 )
             blend = BlendedRegressor(nn, gbm, features, weight, age_floor=features.age_floor)

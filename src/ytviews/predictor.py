@@ -295,6 +295,7 @@ class Predictor:
                     "interval_adjust": reg.interval_adjust,
                     "interval_scale": reg.interval_scale,
                     "age_floor": reg.age_floor,
+                    "half_width_floor": getattr(reg, "half_width_floor", None),
                 },  # fmt: skip
                 path / GBM_FILE,
             )
@@ -341,7 +342,7 @@ class Predictor:
             gbm = joblib.load(path / GBM_FILE)
             reg = BlendedRegressor(
                 reg, gbm["model"], features, gbm["weight"], gbm.get("interval_adjust", 0.0),
-                gbm.get("interval_scale"), gbm.get("age_floor"),
+                gbm.get("interval_scale"), gbm.get("age_floor"), gbm.get("half_width_floor"),
             )  # fmt: skip
         return cls(features, reg, meta)
 

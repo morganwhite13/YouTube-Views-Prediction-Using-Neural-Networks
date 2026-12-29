@@ -127,4 +127,4 @@ def test_too_few_rows_for_an_inner_split_uses_the_network_alone(synthetic_df, mo
     logs = []
     out = pipeline._choose_blend_weight(synthetic_df, "time", None, TrainConfig(), logs.append,
                                         0.3)  # fmt: skip
-    assert out == (1.0, None) and "network alone" in logs[0]
+    assert out == (1.0, None, None) and "network alone" in logs[0]
