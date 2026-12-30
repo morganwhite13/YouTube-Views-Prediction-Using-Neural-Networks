@@ -575,6 +575,14 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   blended range no longer pushes the inner quantiles away from the median: the floor on a
   side's width, a tenth of the outermost quantile's typical width, applies to the outermost
   quantiles only. The default three-quantile models are unchanged.
+- Features:
+  - Estimating a channel's typical views from its subscribers (for inputs without upload
+    history) needs at least 5 channels of different sizes in training. A model trained on
+    one growing channel fitted that channel's growth as the relation, and a 1M-subscriber
+    input then landed far outside anything seen; it uses the median there now.
+  - A video given without its length is "Short or not: unknown", not a known long-form video
+    (with the Shorts flags all known in training, the missing flag was vouched for).
+  The README data's model inputs are identical, so its figures stand.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

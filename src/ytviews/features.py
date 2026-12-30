@@ -371,6 +371,8 @@ def drop_thumbnails(
 
 
 SHORTS_3MIN_FROM = pd.Timestamp("2024-10-15", tz="UTC")
+SIZE_IMPUTER_CHANNELS = 5  # channels needed to fit views-from-subscribers (else the median)
+SIZE_IMPUTER_SPREAD = 0.5  # and the std of their log subscribers (one channel's growth: ~0.1)
 SHORT_KNOWN_RATE = 0.99  # trained with the Shorts flag this often: treat a missing one as known
 MIN_STD = 1e-8  # a numeric column varying less than this in training is left unscaled
 SAME_UPLOAD_DAYS = 1 / 24  # an upload this close to a live video's publish time is that video
@@ -475,7 +477,9 @@ def numeric_frame(df: pd.DataFrame) -> pd.DataFrame:
     # YouTube raised the Shorts limit from 60 s to 3 minutes on 2024-10-15
     published = pd.to_datetime(df["published_at"], utc=True)
     limit = np.where(published < SHORTS_3MIN_FROM, 60.0, 180.0)
-    out["is_short"] = np.where(detected.notna(), detected, (dur <= limit).astype(float))
+    # no length and no detected flag: unknown (imputed), not "long-form"
+    guess = np.where(dur.notna(), (dur <= limit).astype(float), np.nan)
+    out["is_short"] = np.where(detected.notna(), detected, guess)
     out["short_known"] = _bool(detected.notna())
     out["is_long"] = _bool(dur >= 20 * 60)
     out["caption"] = df["caption"].fillna(0.0)
@@ -578,9 +582,17 @@ class FeatureBuilder:
         # subscribers-only prediction barely reacts to channel size.
         self.size_imputers_: dict[str, tuple[float, float]] = {}
         subs = num["log_subscribers"]
+        channel = df["channel_id"] if "channel_id" in df else pd.Series(np.nan, index=df.index)
         for col in SIZE_IMPUTED:
             both = num[col].notna() & subs.notna()
-            if both.sum() >= 20 and subs[both].std() > MIN_STD:  # not a constant (polyfit)
+            # A relation across channels of different sizes, not one channel's growth: from a
+            # single channel (10K -> 12K subscribers) the slope is noise and a 1M-subscriber
+            # input lands far outside anything seen. Without that: the median.
+            if (
+                both.sum() >= 20
+                and channel[both.to_numpy()].nunique() >= SIZE_IMPUTER_CHANNELS
+                and subs[both].std() >= SIZE_IMPUTER_SPREAD
+            ):
                 slope, intercept = np.polyfit(subs[both], num.loc[both, col], 1)
                 self.size_imputers_[col] = (float(intercept), float(slope))
         # Where the training data actually was, for the inputs people most often push past it.
@@ -749,7 +761,10 @@ class FeatureBuilder:
             arr[missing, j] = intercept + slope * subs[missing]
         rate = getattr(self, "short_known_rate_", None)  # models saved before: as they were
         if rate is not None and rate >= SHORT_KNOWN_RATE and "short_known" in cols:
-            arr[:, cols["short_known"]] = 1.0  # is_short already holds the length rule
+            # is_short already holds the length rule; with no length there is no rule's guess
+            # to vouch for
+            sure = ~np.isnan(arr[:, cols["is_short"]])
+            arr[sure, cols["short_known"]] = 1.0
         medians = self.medians_.reindex(num.columns).to_numpy(float)
         holes = np.isnan(arr)
         arr[holes] = np.broadcast_to(medians, arr.shape)[holes]
