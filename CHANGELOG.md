@@ -551,6 +551,10 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   earlier: the uploads out by then and their views then), as a real refreshed store has, so
   training exercises the multi-snapshot channel inputs. Accuracy is unchanged within seed
   noise (blend MAE, two seeds, same data otherwise: 0.491/0.485 before, 0.491/0.489 after).
+- README results re-measured on the new synthetic data (16-trial tune, two seeds, 4-fold
+  backtest): blend MAE 0.494/0.500, network 0.505, LightGBM 0.551; backtest 0.543 ± 0.041,
+  winning every fold. The p10–p90 range covers 88% with both seeds (83–93% by segment),
+  above the 80% target. The early-views forecast figures are from the earlier data.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
