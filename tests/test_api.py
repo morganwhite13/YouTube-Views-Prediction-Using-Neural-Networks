@@ -9,6 +9,9 @@ from ytviews.api import create_app  # noqa: E402
 from ytviews.synthetic import render_thumbnail  # noqa: E402
 
 VIDEO = {"title": "I Survived 100 Days in Minecraft", "subscribers": 100000, "category_id": "20"}
+# With a fixed publish time: without one it is "now", and the prediction moves when the clock
+# passes a minute, so tests comparing answers across requests use this one.
+STILL = VIDEO | {"published_at": "2030-06-01T15:00:00Z"}
 
 
 @pytest.fixture(scope="module")
@@ -165,7 +168,7 @@ def test_a_model_retrained_in_place_is_served_without_a_restart(
     model = tmp_path / "m"
     shutil.copytree(trained[0], model)
     client = TestClient(create_app(model))
-    first = client.post("/predict", json=VIDEO).json()["prediction"]["median"]
+    first = client.post("/predict", json=STILL).json()["prediction"]["median"]
     # "retrain": same files, but the blend now trusts the network fully
     gbm = joblib.load(model / "gbm.joblib")
     gbm["weight"] = 1.0 if gbm["weight"] != 1.0 else 0.0
@@ -174,9 +177,9 @@ def test_a_model_retrained_in_place_is_served_without_a_restart(
     import ytviews.api
 
     monkeypatch.setattr(ytviews.api, "RELOAD_SETTLE_S", 2.0)
-    assert client.post("/predict", json=VIDEO).json()["prediction"]["median"] == first
+    assert client.post("/predict", json=STILL).json()["prediction"]["median"] == first
     monkeypatch.setattr(ytviews.api, "RELOAD_SETTLE_S", 0.0)  # ...and now it has settled
-    assert client.post("/predict", json=VIDEO).json()["prediction"]["median"] != first
+    assert client.post("/predict", json=STILL).json()["prediction"]["median"] != first
     shutil.rmtree(model)  # mid-swap: the folder is briefly gone
     assert client.post("/predict", json=VIDEO).status_code == 200  # still serves the last one
 
@@ -267,17 +270,17 @@ def test_a_retrain_finished_before_the_next_request_is_served_by_it(trained, tmp
     model = tmp_path / "m"
     shutil.copytree(trained[0], model)
     client = TestClient(create_app(model))
-    first = client.post("/predict", json=VIDEO).json()["prediction"]["median"]
+    first = client.post("/predict", json=STILL).json()["prediction"]["median"]
     gbm = joblib.load(model / "gbm.joblib")
     gbm["weight"] = 1.0 if gbm["weight"] != 1.0 else 0.0
     joblib.dump(gbm, model / "gbm.joblib")
     monkeypatch.setattr(ytviews.api, "model_files_age", lambda path: 3600.0)  # saved overnight
-    second = client.post("/predict", json=VIDEO).json()["prediction"]["median"]
+    second = client.post("/predict", json=STILL).json()["prediction"]["median"]
     assert second != first
     # a file time in the future (clock skew) doesn't count as finished: wait as usual
     joblib.dump(gbm | {"weight": 0.5}, model / "gbm.joblib")
     monkeypatch.setattr(ytviews.api, "model_files_age", lambda path: -300.0)
-    assert client.post("/predict", json=VIDEO).json()["prediction"]["median"] == second
+    assert client.post("/predict", json=STILL).json()["prediction"]["median"] == second
 
 
 def test_old_files_are_not_loaded_at_once_when_others_went_missing(trained, tmp_path, monkeypatch):
@@ -332,11 +335,11 @@ def test_a_model_that_changes_during_its_load_is_not_kept(
     model = tmp_path / "m"
     shutil.copytree(trained[0], model)
     client = TestClient(create_app(model))
-    first = client.post("/predict", json=VIDEO).json()["prediction"]["median"]
+    first = client.post("/predict", json=STILL).json()["prediction"]["median"]
     gbm = joblib.load(model / "gbm.joblib")
     gbm["weight"] = 1.0 if gbm["weight"] != 1.0 else 0.0
     joblib.dump(gbm, model / "gbm.joblib")
-    assert client.post("/predict", json=VIDEO).json()["prediction"]["median"] == first  # seen
+    assert client.post("/predict", json=STILL).json()["prediction"]["median"] == first  # seen
     real = Predictor.load
     calls = []
 
@@ -348,12 +351,12 @@ def test_a_model_that_changes_during_its_load_is_not_kept(
 
     monkeypatch.setattr(Predictor, "load", load_while_a_save_lands)
     # the load saw files that changed under it: the working model answers instead
-    assert client.post("/predict", json=VIDEO).json()["prediction"]["median"] == first
+    assert client.post("/predict", json=STILL).json()["prediction"]["median"] == first
     assert calls == [1]
     monkeypatch.setattr(Predictor, "load", real)
     # the files that landed during the load are new files: seen, then loaded once settled
-    assert client.post("/predict", json=VIDEO).json()["prediction"]["median"] == first
-    assert client.post("/predict", json=VIDEO).json()["prediction"]["median"] != first
+    assert client.post("/predict", json=STILL).json()["prediction"]["median"] == first
+    assert client.post("/predict", json=STILL).json()["prediction"]["median"] != first
 
 
 def _image_b64(fmt, **save):
