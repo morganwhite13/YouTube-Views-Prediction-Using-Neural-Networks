@@ -505,6 +505,8 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
     (it reset every field to the defaults).
   - A plan made earlier describes its range for the days it was made for, not the slider's
     current value.
+- Training: a model saved without a refit (`--no-refit`) records the train split it was
+  trained on in its metadata and model card, not the whole dataset with the test videos.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

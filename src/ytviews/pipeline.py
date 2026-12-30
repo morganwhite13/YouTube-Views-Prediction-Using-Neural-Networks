@@ -316,6 +316,9 @@ def run_experiment(
             )  # fmt: skip
         trained_on = "all data"
         if nowcast is not None:
+            # In-sample for the refit model, but measured on fresh synthetic videos it is far
+            # closer to the saved model's real intercept than the held-out model's (|error|
+            # 0.048 vs 0.224 and 0.012 vs 0.064, two seeds): the model's own bias moves more.
             nowcast = recentre(nowcast, final_features, final_reg, test)
 
     meta = {
@@ -335,7 +338,8 @@ def run_experiment(
         "context_dropout": context_dropout,
         "blend_weight": weight,
         "train_config": config.to_dict(),
-        "dataset": dataset_summary(df),
+        # what the saved model was trained on: without a refit that is the train split only
+        "dataset": dataset_summary(df if refit else train),
         "metrics": results,
         "monitor_reference": latest_reference,
         "importance": importance,
