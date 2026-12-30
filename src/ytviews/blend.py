@@ -78,7 +78,13 @@ class BlendedRegressor:
             lo, hi = q[:, m : m + 1] - q[:, :m], q[:, m + 1 :] - q[:, m : m + 1]
             floor = getattr(self, "half_width_floor", None)
             if floor is not None:  # a side the network's own calibration collapsed
-                lo, hi = np.maximum(lo, floor[0]), np.maximum(hi, floor[1])
+                # The outermost quantiles only: the floor is a tenth of their typical width,
+                # which inner ones (a p45, say) are naturally narrower than. It comes from the
+                # inner-split network, in log units; on the README models it is 10.5-11% of the
+                # served network's typical width and binds on no row.
+                lo, hi = lo.copy(), hi.copy()
+                lo[:, 0] = np.maximum(lo[:, 0], floor[0])
+                hi[:, -1] = np.maximum(hi[:, -1], floor[1])
             out = np.repeat(blended[:, None], q.shape[1], axis=1)
             out[:, :m] -= s_lo * lo
             out[:, m + 1 :] += s_hi * hi

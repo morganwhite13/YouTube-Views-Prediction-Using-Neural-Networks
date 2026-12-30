@@ -571,6 +571,10 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
     videos counts as reachable.
   - `ytviews benchmark` downloads thumbnails when youtube.com is blocked (the Shorts check
     and the downloads are separate steps, as in `update`).
+- With more than three quantiles (`--config` with e.g. 0.1, 0.45, 0.5, 0.55, 0.9), the
+  blended range no longer pushes the inner quantiles away from the median: the floor on a
+  side's width, a tenth of the outermost quantile's typical width, applies to the outermost
+  quantiles only. The default three-quantile models are unchanged.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
