@@ -34,7 +34,8 @@ def test_a_small_channel_lists_each_video_once(trained, synthetic_db, tmp_path):
     assert r.exit_code == 0, r.output
     beat, below = _sections(r.output)
     factors = lambda text: [float(t.split("x")[0]) for t in text.split("\n") if "x  " in t]  # noqa: E731
-    assert all(f > 1 for f in factors(beat)) and all(f < 1 for f in factors(below))  # was both
+    # printed to 2 decimals: a factor of 0.996 shows as 1.00 under "below"
+    assert all(f >= 1 for f in factors(beat)) and all(f <= 1 for f in factors(below))  # was both
 
 
 def test_a_train_split_model_may_have_seen_the_videos(trained, synthetic_db, tmp_path):
