@@ -365,6 +365,9 @@ def schedule(
 
 
 MAX_CALENDAR_VIDEOS = 8  # the exact search below grows as 2^n
+# Step 2 scores every (video, day, previous video, previous day) pair: n^2 x days^2 inputs.
+# 60 days of 8 videos is ~200k predictions; a year would be millions.
+MAX_CALENDAR_DAYS = 60
 
 
 def calendar(
@@ -396,7 +399,16 @@ def calendar(
     if min_gap_days < 1:
         raise ValueError("min_gap_days must be at least 1")
     n_days = max(days, (n - 1) * min_gap_days + 1)
+    if n_days > MAX_CALENDAR_DAYS:
+        raise ValueError(
+            f"plan over at most {MAX_CALENDAR_DAYS} days ({n} videos at least {min_gap_days} "
+            f"days apart need {n_days}); plan the first few videos, then the rest later"
+        )
     now = start or datetime.now(timezone.utc)
+    if now.tzinfo is None:  # a naive start is local time, as publish_times reads it
+        from zoneinfo import ZoneInfo
+
+        now = now.replace(tzinfo=ZoneInfo(timezone_name))
     if last_upload is not None and last_upload.tzinfo is None:  # a local time, like the plan
         from zoneinfo import ZoneInfo
 
@@ -428,6 +440,8 @@ def calendar(
 
     keys, inputs = [], []
     for j, video in enumerate(videos):
+        # ages and counts as of the plan's start, as step 1 read them (not the real clock)
+        video = video if video.as_of is not None else replace(video, as_of=now)
         for e in range(nd):
             t = when(j, e)
             first = gap(t, last_upload) if last_upload is not None else video.days_since_last_upload
@@ -674,7 +688,9 @@ def review_plans(predictor: Predictor | None, store: Any, latest: pd.DataFrame) 
                                 _interpolate(json.loads(trajectory), age), strict=True),
                             source="when planned")  # fmt: skip
             elif predictor is not None:
-                at_age = replace(planned, age_days=age,
+                # the plan's recent uploads are as of when it was made, not today
+                made = planned.as_of or pd.Timestamp(row.created_at).to_pydatetime()
+                at_age = replace(planned, age_days=age, as_of=made,
                                  published_at=v["published_at"].to_pydatetime())  # fmt: skip
                 to_predict.append((len(rows), at_age))
             else:

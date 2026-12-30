@@ -192,9 +192,17 @@ def next_video(latest: pd.DataFrame, now: datetime | None = None) -> VideoInput:
     recent = latest.tail(10)
     at = pd.Timestamp(now or datetime.now(timezone.utc))
     at = at if at.tzinfo else at.tz_localize("UTC")
-    if "fetched_at" in recent and recent["fetched_at"].notna().any():
-        at = min(at, recent["fetched_at"].max())
-    ages = ((at - recent["published_at"]).dt.total_seconds() / 86400).clip(lower=0).tolist()
+    if "fetched_at" in recent and pd.notna(recent["fetched_at"].iloc[-1]):
+        # as of the newest upload's snapshot: the gap to a publish slot counts from it
+        at = min(at, recent["fetched_at"].iloc[-1])
+    ages = ((at - recent["published_at"]).dt.total_seconds() / 86400).clip(lower=0)
+    if "fetched_at" in recent:
+        # each upload's views are from its own last snapshot (a partial refresh leaves older
+        # ones weeks behind): age them then, never below the newest upload's age, which sets
+        # the gap since the last upload
+        own = (recent["fetched_at"] - recent["published_at"]).dt.total_seconds() / 86400
+        ages = own.where(own.notna() & (recent["fetched_at"] < at), ages).clip(lower=ages.iloc[-1])
+    ages = ages.tolist()
     count = newest_channel_value(latest, "channel_video_count")
     total = newest_channel_value(latest, "channel_views")
     return VideoInput(
@@ -237,13 +245,17 @@ def live_uploads(
         return pd.DataFrame(columns=cols)
     videos = videos.sort_values("fetched_at")
     latest = videos.drop_duplicates("video_id", keep="last")
+    if now is not None:
+        cutoff = pd.Timestamp(now)
+        cutoff = cutoff if cutoff.tzinfo else cutoff.tz_localize("UTC")  # naive is UTC
     age = (latest["fetched_at"] - latest["published_at"]).dt.total_seconds() / 86400
     rows = []
     for (_, row), a in zip(latest.iterrows(), age, strict=True):
         if not 0 < a < min(max_age_days, horizon_days):
             continue
-        if now is not None and (pd.Timestamp(now) - row["published_at"]).total_seconds() / 86400 \
-                >= min(max_age_days, horizon_days):  # fmt: skip
+        if now is not None and (cutoff - row["published_at"]).total_seconds() / 86400 >= min(
+            max_age_days, horizon_days
+        ):
             continue
         earlier = videos[videos["published_at"] < row["published_at"]]  # every snapshot
         nc = predictor.track(_video_from_row(row, earlier), float(row["views"]), float(a),

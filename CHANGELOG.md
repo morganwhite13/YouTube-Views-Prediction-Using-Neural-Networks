@@ -518,6 +518,15 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   - The in-sample caveat appears whenever the model was trained after the channel's videos
     were collected, not only after a refit on all data.
 - `batch` accepts an `as_of` column (it was read as a number and failed).
+- Plans and calendars:
+  - Reviewing a plan saved without its trajectory re-predicts it with the channel as it was
+    when the plan was made (its recent uploads were counted as coming after the video and
+    dropped, so the range was wrong).
+  - `calendar` with a start date counts every gap and upload age from that start (the
+    pairwise scores used today's clock), and refuses more than 60 days (a year of 8 videos
+    meant millions of predictions and never finished).
+- The channel grid after a partial refresh ages each upload at its own snapshot, and a
+  timezone-less `now` no longer crashes `live_uploads` (both from round 87's change).
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
