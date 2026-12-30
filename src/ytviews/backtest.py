@@ -71,7 +71,10 @@ def backtest(
     Training rows are every snapshot of the videos published before the cutoff, including
     ones fetched later: a collection that started recently has almost nothing fetched before
     older cutoffs. Those later snapshots are views at older ages, which a model trained at the
-    cutoff could not have seen, so the folds can be slightly optimistic."""
+    cutoff could not have seen, so the folds can be optimistic. Measured on the README data:
+    training only on snapshots fetched by each test window's end (half the rows) moved the
+    blend's mean error from 0.556 to 0.559 and the network's from 0.569 to 0.571, within the
+    fold-to-fold noise."""
     config = replace(config or TrainConfig(), ensemble=(config.ensemble if config else 2))
     df = add_channel_history(df).reset_index(drop=True)
     edges, before = fold_edges(df, folds, start)

@@ -59,17 +59,24 @@ def split_frame(
 def regression_metrics(
     y_true: np.ndarray, y_pred: np.ndarray, interval: tuple[np.ndarray, np.ndarray] | None = None
 ) -> dict[str, float]:
-    """Metrics on the log1p(views) scale plus a few human-readable ones."""
+    """Metrics on the log1p(views) scale plus a few human-readable ones.
+
+    The factor metrics (``median_factor_error``, ``within_2x``, ``within_10x``) are ratios of
+    count + 1, as the log1p scale gives them: the same as the count's own ratio for views in
+    the hundreds or more, looser for small counts (1 vs 3 comments reads as 2x, not 3x).
+    """
     y_true, y_pred = np.asarray(y_true, float), np.asarray(y_pred, float)
     err = y_pred - y_true
     ss_res = float((err**2).sum())
-    ss_tot = float(((y_true - y_true.mean()) ** 2).sum()) or 1.0
+    ss_tot = float(((y_true - y_true.mean()) ** 2).sum())
     ratio = np.exp(np.abs(err))  # e.g. 2.0 = off by a factor of two
     out = {
         "mae_log": float(np.abs(err).mean()),
         "rmse_log": float(np.sqrt((err**2).mean())),
-        "r2_log": 1.0 - ss_res / ss_tot,
-        "spearman": float(spearmanr(y_true, y_pred).statistic)
+        # undefined for a constant target (one test row, an all-zero count): not 1 - SSE
+        "r2_log": 1.0 - ss_res / ss_tot if ss_tot > 0 else float("nan"),
+        # [0], not .statistic: that needs scipy 1.10, and scipy comes unpinned via sklearn
+        "spearman": float(spearmanr(y_true, y_pred)[0])
         if len(y_true) > 2 and np.ptp(y_pred) > 0
         else float("nan"),
         "median_factor_error": float(np.median(ratio)),

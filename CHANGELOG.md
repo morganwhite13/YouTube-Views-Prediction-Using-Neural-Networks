@@ -631,6 +631,12 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - The monitor's 1.25x alarm was measured and kept: a healthy model trips it 5% of the time
   at the 30-video minimum (whether new videos come one by one or channel by channel), under
   1% from 60 videos.
+- The backtest's training on snapshots fetched after a fold's test window was measured:
+  training only on those fetched by its end (half the rows) moved the blend from 0.556 to
+  0.559 and the network from 0.569 to 0.571 on the README data. Kept, with the size documented.
+- R² is undefined (NaN), not `1 - SSE`, for a constant target; Spearman no longer needs
+  scipy 1.10 (it comes unpinned through scikit-learn, so an older one crashed at the end of a
+  training run). The factor metrics are documented as ratios of count + 1.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
