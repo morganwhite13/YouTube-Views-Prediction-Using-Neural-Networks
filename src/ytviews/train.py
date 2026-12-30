@@ -133,6 +133,12 @@ class NeuralRegressor:
                     f"  member {k + 1}/{cfg.ensemble}: best epoch {info['best_epoch']}, "
                     f"val MAE {info['val_mae']:.3f} (log views)"
                 )
+            # Scored per member on its own validation rows, which also chose its best epoch
+            # (errors a little small) and which it predicts alone, not averaged with the rest
+            # (errors a little large). A calibration set held out from every member and scored
+            # on the average was measured instead (10% of videos, README data, two seeds): the
+            # members, trained on less, got worse (network MAE 0.505/0.511 -> 0.520/0.517) and
+            # coverage no steadier (86/87% -> 83/87%; the blend 88/88% -> 84/89%). Kept as is.
             q = self._predict_member(member, _to_tensors(inputs, va))
             conformity.append(np.maximum(q[:, 0] - y[va], y[va] - q[:, -1]))
 
