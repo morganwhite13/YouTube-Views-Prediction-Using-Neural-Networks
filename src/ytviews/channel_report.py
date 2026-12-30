@@ -156,7 +156,15 @@ def current_subscribers(rows: pd.DataFrame) -> float:
     """The channel's subscriber count at its most recent fetch. ``subscribers`` holds each
     video's estimate at publish time, which for a channel that hasn't uploaded in months is
     out of date; ``subscribers_at_fetch`` (from ``load_dataset``) is the count when fetched."""
-    col = "subscribers_at_fetch" if "subscribers_at_fetch" in rows else "subscribers"
+    return newest_channel_value(
+        rows, "subscribers_at_fetch" if "subscribers_at_fetch" in rows else "subscribers"
+    )
+
+
+def newest_channel_value(rows: pd.DataFrame, col: str) -> float:
+    """``col`` (a channel number) at the channel's most recent snapshot; NaN if never known."""
+    if col not in rows:
+        return np.nan
     known = rows.dropna(subset=[col])  # a snapshot with the count hidden says nothing
     if known.empty:
         return np.nan
@@ -172,20 +180,29 @@ def current_subscribers(rows: pd.DataFrame) -> float:
 
 def next_video(latest: pd.DataFrame, now: datetime | None = None) -> VideoInput:
     """A typical next upload for a channel (``latest``: one row per video, oldest first): its
-    usual category and length, today's subscriber count and its recent uploads as context.
+    usual category and length, its latest subscriber and video counts and its recent uploads
+    as context.
 
-    The uploads' ages are as of ``now`` (default: the current time), the moment the
-    publish-time grid counts its wait from; ages at their last fetch would make a channel
-    refreshed a month ago look as if it had just uploaded.
+    The uploads' views are from the newest snapshot, so their ages are measured to it too, as
+    training pairs a snapshot's views with its age; ``as_of`` is that snapshot (no later than
+    ``now``), so the wait to a publish slot, and with it the gap since the last upload, still
+    counts from there: a channel refreshed a month ago doesn't look as if it had just uploaded.
     """
     subs = current_subscribers(latest)
     recent = latest.tail(10)
     at = pd.Timestamp(now or datetime.now(timezone.utc))
     at = at if at.tzinfo else at.tz_localize("UTC")
+    if "fetched_at" in recent and recent["fetched_at"].notna().any():
+        at = min(at, recent["fetched_at"].max())
     ages = ((at - recent["published_at"]).dt.total_seconds() / 86400).clip(lower=0).tolist()
+    count = newest_channel_value(latest, "channel_video_count")
+    total = newest_channel_value(latest, "channel_views")
     return VideoInput(
         title=str(recent["title"].iloc[-1]),
         subscribers=None if pd.isna(subs) else float(subs),
+        channel_video_count=None if pd.isna(count) else float(count),
+        channel_total_views=None if pd.isna(total) else float(total),
+        as_of=at.to_pydatetime(),
         category_id=str(latest["category_id"].mode().iloc[0]),
         duration_s=float(latest["duration_s"].median()) if latest["duration_s"].notna().any()
         else None,
@@ -201,12 +218,15 @@ def live_uploads(
     *,
     max_age_days: float = 14,
     horizon_days: float = 30,
+    now: datetime | None = None,
 ) -> pd.DataFrame:
     """Recent uploads still growing: their pace so far and where they are heading.
 
     Each video's latest snapshot goes through ``Predictor.track`` (the early-views nowcast),
     with the channel's uploads published *before* it as context. Empty if the model does not
-    predict views or the channel has no uploads younger than ``max_age_days``.
+    predict views or the channel has no uploads younger than ``max_age_days``. With ``now``,
+    uploads that are no longer that young by then are left out too: a store not refreshed
+    for months would otherwise list them as still growing.
     """
     cols = ["title", "age_days", "views", "expected_now", "pace", "low", "median", "high",
             "calibrated", "video_id"]  # fmt: skip
@@ -221,6 +241,9 @@ def live_uploads(
     rows = []
     for (_, row), a in zip(latest.iterrows(), age, strict=True):
         if not 0 < a < min(max_age_days, horizon_days):
+            continue
+        if now is not None and (pd.Timestamp(now) - row["published_at"]).total_seconds() / 86400 \
+                >= min(max_age_days, horizon_days):  # fmt: skip
             continue
         earlier = videos[videos["published_at"] < row["published_at"]]  # every snapshot
         nc = predictor.track(_video_from_row(row, earlier), float(row["views"]), float(a),
@@ -315,6 +338,15 @@ def _terms_section(terms: pd.DataFrame) -> str:
   </section>"""
 
 
+def _trained_on_channel(predictor: Predictor, latest: pd.DataFrame, videos: pd.DataFrame) -> bool:
+    """Whether the model may have been trained on the channel's videos: any fetched before it
+    was made (with or without a refit: the train split holds most of the videos)."""
+    from .competitors import _seen_in_training
+
+    return _seen_in_training(predictor, latest, videos, [latest["channel_id"].iloc[0]]) \
+        if len(latest) else False  # fmt: skip
+
+
 def channel_report_html(
     predictor: Predictor,
     df: pd.DataFrame,
@@ -323,20 +355,22 @@ def channel_report_html(
     timezone_name: str = "UTC",
     top: int = 5,
     live_horizon_days: float = 30,
+    now: datetime | None = None,
 ) -> str:
     # ``df``: every snapshot, so each video's history is as of its publish date (as training)
     table = outliers(predictor, df, channel_id, latest_only=True)
-    live = live_uploads(predictor, df, channel_id, horizon_days=live_horizon_days)
+    live = live_uploads(predictor, df, channel_id, horizon_days=live_horizon_days,
+                        now=now or datetime.now(timezone.utc))  # fmt: skip
     videos = df[df["channel_id"] == channel_id].sort_values("fetched_at")
     latest = videos.drop_duplicates("video_id", keep="last").sort_values("published_at")
     name = channel_name(latest, channel_id)
     subs = current_subscribers(latest)
     cat = latest["category_id"].mode().iloc[0]
-    grid = predictor.publish_times(next_video(latest), timezone_name)
+    grid = predictor.publish_times(next_video(latest, now=now), timezone_name)
     best = grid.sort_values("median", ascending=False).head(3)
     beat = int((table["verdict"] == "beat expectations").sum())
     below = int((table["verdict"] == "below expectations").sum())
-    in_sample = predictor.meta.get("trained_on") == "all data"
+    in_sample = _trained_on_channel(predictor, latest, videos)
 
     best_pills = "".join(
         f'<span class="pill">{r.weekday} {r.hour:02d}:00 · ~{_fmt_views(r.median)}</span>'

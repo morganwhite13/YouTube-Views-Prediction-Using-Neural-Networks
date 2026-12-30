@@ -507,6 +507,17 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
     current value.
 - Training: a model saved without a refit (`--no-refit`) records the train split it was
   trained on in its metadata and model card, not the whole dataset with the test videos.
+- Channel report:
+  - The "when to publish next" grid reads a channel that hasn't been refreshed for a while
+    as it was at its last snapshot: its uploads' views are paired with their ages then (they
+    were read as that many days older, making the channel look weaker), while the gap since
+    the last upload still counts to now. It also uses the channel's video count and total
+    views, as training does.
+  - "Still growing" leaves out uploads that are no longer young by today (a store not
+    refreshed for months listed them with forecasts for dates already past).
+  - The in-sample caveat appears whenever the model was trained after the channel's videos
+    were collected, not only after a refit on all data.
+- `batch` accepts an `as_of` column (it was read as a number and failed).
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

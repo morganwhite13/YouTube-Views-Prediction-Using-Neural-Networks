@@ -112,7 +112,7 @@ def _parse_cell(name: str, value: Any) -> Any:
         if isinstance(value, (bool, int, float, np.integer, np.floating)):
             return bool(value)  # a column with blanks is read as float: 1.0 / 0.0
         return str(value).strip().lower() in ("1", "1.0", "true", "yes", "y")
-    if name == "published_at":
+    if name in ("published_at", "as_of"):
         return pd.Timestamp(value).to_pydatetime()
     if name in ("title", "description", "category_id", "thumbnail_path", "language"):
         text = str(value)

@@ -23,7 +23,7 @@ def test_the_newest_channel_snapshot_wins_over_rows_without_a_channel_time():
     assert current_subscribers(df) == 85e3
 
 
-def test_the_next_video_counts_upload_ages_up_to_now_not_the_last_fetch():
+def test_the_next_video_counts_the_gap_up_to_now_not_the_last_fetch():
     df = pd.DataFrame({
         "title": ["a", "b"], "category_id": "20", "duration_s": 600.0, "views": 1000.0,
         "published_at": pd.to_datetime(["2026-01-01", "2026-01-29"], utc=True),
@@ -31,8 +31,11 @@ def test_the_next_video_counts_upload_ages_up_to_now_not_the_last_fetch():
         "subscribers": 1e4,
     })  # fmt: skip
     now = pd.Timestamp("2026-03-02", tz="UTC").to_pydatetime()
-    ages = next_video(df, now=now).recent_video_age_days
-    assert ages[0] == pytest.approx(32.0)  # the newest upload, 32 days before "now"
+    video = next_video(df, now=now)
+    # views and ages as of the snapshot (round 87); the wait from it still counts
+    assert video.recent_video_age_days[0] == pytest.approx(2.0)
+    gap = video._gap_days(now, video._now())
+    assert gap == pytest.approx(32.0)  # the newest upload, 32 days before "now"
 
 
 def test_a_small_channel_lists_no_video_as_both_a_win_and_a_miss(

@@ -153,7 +153,8 @@ def test_live_uploads_in_channel_report(predictor, synthetic_db):
     assert len(live) >= 1 and (live["age_days"] < 14).all()
     assert (live["median"] >= live["views"]).all()  # cumulative views never go down
     assert (live["low"] <= live["median"]).all() and (live["median"] <= live["high"]).all()
-    assert "Still growing" in channel_report_html(predictor, df, channel)
+    at = df["fetched_at"].max().to_pydatetime()  # the synthetic store's "now"
+    assert "Still growing" in channel_report_html(predictor, df, channel, now=at)
     old = df.assign(fetched_at=df["published_at"] + pd.Timedelta(days=400))
     assert live_uploads(predictor, old, channel).empty
 
