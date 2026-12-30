@@ -1,8 +1,13 @@
 from dataclasses import replace
+from datetime import datetime, timezone
 
 import numpy as np
 
 from ytviews.predictor import Predictor, VideoInput
+
+# a fixed publish time: without one it is "now", and predictions move when the clock passes a
+# minute, so answers compared across calls could differ
+PUBLISHED = datetime(2030, 6, 1, 15, tzinfo=timezone.utc)
 
 
 def test_explanation_adds_up(trained):
@@ -13,6 +18,7 @@ def test_explanation_adds_up(trained):
         subscribers=2_000_000,
         category_id="20",
         recent_video_views=[500_000, 800_000],
+        published_at=PUBLISHED,
     )
     ex = p.explain(video)
     # Shapley efficiency: the effects exactly account for prediction vs baseline

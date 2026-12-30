@@ -2,6 +2,7 @@ import base64
 import json
 import re
 import shutil
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -18,8 +19,11 @@ from ytviews.store import VideoStore
 from ytviews.synthetic import render_thumbnail
 
 runner = CliRunner()
+# "now" fixed when the tests start: otherwise it moves with the clock, and predictions compared
+# across calls differ when they straddle a minute
 VIDEO = VideoInput(title="minecraft hardcore day 12", subscribers=50_000, category_id="20",
-                   duration_s=900, recent_video_views=[12_000, 8_000, 20_000])  # fmt: skip
+                   duration_s=900, recent_video_views=[12_000, 8_000, 20_000],
+                   as_of=datetime.now(timezone.utc))  # fmt: skip
 
 
 @pytest.fixture(scope="module")
