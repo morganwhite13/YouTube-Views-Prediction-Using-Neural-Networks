@@ -13,7 +13,6 @@ import streamlit as st
 
 from ytviews.categories import CATEGORY_NAMES
 from ytviews.drafts import (
-    DraftsUnreadable,
     delete_draft,
     load_drafts,
     parse_view_counts,
@@ -103,7 +102,14 @@ def _load_draft(name: str) -> None:
     Fields the draft lacks go back to their defaults, so nothing from the previous form is
     mixed in; values outside a widget's bounds (a hand-edited file) fall back the same way.
     """
-    fields = load_drafts().get(name, {})
+    saved = load_drafts()  # {} if the file can't be read right now
+    if name not in saved:  # deleted meanwhile, or unreadable: keep the form as it is
+        st.session_state["draft_error"] = (
+            f"Couldn't load \"{name}\": it was deleted, or the drafts file can't be read "
+            "right now. The form is unchanged."
+        )
+        return
+    fields = saved[name]
     for k, default in DRAFT_FIELDS.items():
         st.session_state[k] = _draft_value(k, fields[k], default) if k in fields else default
 
@@ -169,16 +175,21 @@ with st.sidebar:
         if d2.button("Delete", width="stretch"):
             try:
                 delete_draft(pick)
+            except (OSError, ValueError) as exc:  # unreadable, corrupt, read-only, locked
+                st.error(f"Couldn't delete the draft: {exc}")
+            else:
                 st.rerun()
-            except DraftsUnreadable as exc:
-                st.error(str(exc))
+    if st.session_state.get("draft_error"):
+        st.error(st.session_state.pop("draft_error"))
     draft_name = st.text_input("Save the form as", placeholder="defaults to the title")
     if st.button("Save draft", width="stretch"):
         try:
-            st.toast(f'Saved "{_md(save_draft(draft_name, _draft_fields()))}"')
+            name = save_draft(draft_name, _draft_fields())
+        except (OSError, ValueError) as exc:  # DraftsUnreadable, or a read-only/full disk
+            st.error(f"Couldn't save the draft: {exc}")
+        else:
+            st.toast(f'Saved "{_md(name)}"')
             st.rerun()
-        except DraftsUnreadable as exc:  # left as it is, not replaced by this one draft
-            st.error(str(exc))
 
 st.title("📈 How many views will this video get?")
 
@@ -241,10 +252,16 @@ unit = predictor.target  # views, or likes / comments for an engagement model
 held_out_coverage = (ours or {}).get("interval_coverage")
 
 
-def explain_range(pred) -> None:
+def explain_range(pred, horizon: float | None = None) -> None:
+    """``horizon``: the days ``pred`` is for when not the form's (a plan made earlier)."""
     st.markdown(
         range_sentence(
-            fmt(pred.low), fmt(pred.high), days, unit, held_out_coverage, nominal=pred.coverage
+            fmt(pred.low),
+            fmt(pred.high),
+            days if horizon is None else horizon,
+            unit,
+            held_out_coverage,
+            nominal=pred.coverage,
         )  # fmt: skip
     )
 
@@ -320,7 +337,7 @@ with plan_tab:
         m1.metric("Your draft", fmt(plan.draft_prediction.median))
         m2.metric("Best found", fmt(plan.best_prediction.median))
         m3.metric("Uplift", f"{plan.uplift:.2f}x")
-        explain_range(plan.best_prediction)
+        explain_range(plan.best_prediction, horizon=plan.best.age_days)  # not today's slider
         st.markdown("#### 2. What to change")
         st.markdown("\n".join(f"1. {_md(c)}" for c in plan.changes(names=UPLOAD_NAMES)))
         if plan.best.thumbnail_path and plan.best.thumbnail_path != plan.draft.thumbnail_path:
@@ -341,8 +358,8 @@ with plan_tab:
             try:
                 name = save_draft(plan.best.title, fields, suffix=" (plan)")
                 st.toast(f'Saved "{_md(name)}"')
-            except DraftsUnreadable as exc:
-                st.error(str(exc))
+            except (OSError, ValueError) as exc:
+                st.error(f"Couldn't save the draft: {exc}")
 
 
 with predict_tab:
@@ -464,11 +481,13 @@ with compare_tab:
             accept_multiple_files=True,
             key="thumb_compare",
         )
-        if files and len(files) >= 2:
-            paths = _save_uploads(files, "ytviews_cmp")
-            ranked_t = predictor.compare_thumbnails(base, paths)
-            cols = st.columns(len(files))
-            by_path = dict(zip(paths, files, strict=True))
+        # only the uploads that are readable images (the others get an error from
+        # _save_uploads), each with its own file
+        pairs = [(p[0], f) for f in files or [] if (p := _save_uploads([f], "ytviews_cmp"))]
+        if len(pairs) >= 2:
+            by_path = dict(pairs)
+            ranked_t = predictor.compare_thumbnails(base, list(by_path))
+            cols = st.columns(len(pairs))
             for col, r in zip(cols, ranked_t.itertuples(), strict=False):
                 col.image(by_path[r.thumbnail], width="stretch")
                 col.metric(by_path[r.thumbnail].name, fmt(r.median), f"{r.vs_best:.0%} of best",

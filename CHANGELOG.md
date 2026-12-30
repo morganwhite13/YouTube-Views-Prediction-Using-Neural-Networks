@@ -497,6 +497,14 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
     can't load (a missing package) as FAIL lines; `models` skips `update`'s hidden working
     folders and damaged ones.
   - `batch` says a CSV has no rows instead of a KeyError.
+- Web app:
+  - Comparing thumbnails with one unreadable upload compares the readable ones (it was a
+    traceback).
+  - Saving or deleting a draft on a read-only or full disk shows a message, not a
+    traceback; loading a draft that was deleted in another tab keeps the form as it is
+    (it reset every field to the defaults).
+  - A plan made earlier describes its range for the days it was made for, not the slider's
+    current value.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
