@@ -108,7 +108,7 @@ run it by hand from the Actions tab, optionally with trending videos and thumbna
 
 The default daily API quota is 10,000 units. With batching, `collect --seed-channels` costs
 roughly 50 units, and a `search` query costs 100 per page of 50 videos (up to 3 pages, until
-it has found `channels_per_query` channels). `--quota-budget` stops collection before you
+it has found 25 channels). `--quota-budget` stops collection before you
 hit the limit, and channels collected in the last day are skipped (`--skip-fresh-days`).
 
 ### Making predictions
@@ -248,7 +248,7 @@ sent as `thumbnail_base64`.
 as `network.onnx`; with `YTVIEWS_BACKEND=onnx` (or no PyTorch installed) predictions run on ONNX
 Runtime instead, matching PyTorch to about 1e-6 and roughly 10x faster for single predictions on
 CPU. `Dockerfile.serve` builds an API image without PyTorch. The offline encoders are needed for
-that (`--text-encoder tfidf --image-encoder stats`), since sentence-transformers and CLIP are
+that (`ytviews train --encoder tfidf --image-encoder stats`), since sentence-transformers and CLIP are
 PyTorch models themselves.
 
 ## How it works
@@ -419,7 +419,7 @@ setup if you want a like-for-like run.
 | `ytviews backtest` | rolling-origin evaluation over several time cutoffs |
 | `ytviews models` | trained models side by side |
 | `ytviews experiments` | the experiment log: settings and scores of every training run |
-| `ytviews train` | `--split time\|channel\|random`, `--encoder auto\|sbert\|sbert-ft\|sbert-multi\|tfidf`, `--image-encoder auto\|clip\|stats\|none` (add `+ocr` for thumbnail text), `--config` |
+| `ytviews train` | `--split time\|channel\|random`, `--encoder auto\|sbert\|sbert-ft\|sbert-multi\|tfidf`, `--image-encoder auto\|clip\|stats\|stats+faces\|none` (add `+ocr` for thumbnail text), `--config` |
 | `ytviews plan` | everything at once for a draft: best title, thumbnail and time, predicted together (`--html`) |
 | `ytviews predict` / `compare` | single prediction + trajectory / rank candidate titles |
 | `ytviews explain` | what pushes a prediction up or down |
@@ -434,7 +434,7 @@ setup if you want a like-for-like run.
 | `ytviews outliers` | stored videos that beat or missed expectations |
 | `ytviews channel-report` | one-page HTML report for a channel: uploads vs expectations, where recent uploads are heading, title words that work, best times |
 | `ytviews update` | routine upkeep: refresh, Shorts + thumbnails, monitor, retrain with the previous settings if degraded or saved by an older ytviews with different features (`--retrain auto\|always\|never`) and keep the new model only if it isn't worse on videos neither model has seen, rewrite reports |
-| `ytviews calendar` | plan the order, spacing (`--min-gap`) and hour of up to 8 uploads over up to 60 days for the most total views, using the model's days-since-last-upload effect |
+| `ytviews calendar` | plan the order, spacing (`--min-gap`) and hour of up to 8 uploads over at most 60 days (including the span `--min-gap` forces) for the most total views, using the model's days-since-last-upload effect |
 | `ytviews compare-channels MINE OTHER...` | your channel next to others (collected first): size, upload pace, performance against the model, title/length/timing/thumbnail style, and what the channels beating the model do differently |
 | `ytviews export-onnx` | export the network to ONNX, to serve without PyTorch (`YTVIEWS_BACKEND=onnx`, `Dockerfile.serve`) |
 | `ytviews benchmark` | real-data benchmark: collect with your API key (resumable, quota-aware), train on time and unseen-channel splits, write `REAL_RESULTS.md` |
@@ -503,7 +503,7 @@ baselines in every comparison).
 
 ```bash
 pip install -e ".[dev,gbm,app,api,llm]"
-pytest            # ~1 min, fully offline (the Claude API and YouTube API are faked)
+pytest            # ~6 min, fully offline (the Claude API and YouTube API are faked)
 ruff check . && ruff format --check .
 ```
 
@@ -539,7 +539,8 @@ says what to do about each problem. The usual messages:
   (sentence-transformers, CLIP) are wired in and tested with stand-ins, but the bundled results
   use the offline fallbacks.
 * **Outliers are in-sample** when the model was trained on the same videos; for a cleaner
-  audit, train with `--no-refit` so the saved model hasn't seen the newest uploads.
+  audit, train with `--no-refit` (time split) so the saved model hasn't seen the test-period
+  uploads; the channel report still warns that it may have been trained on older ones.
 * **Optional extras, not the default:** `--encoder sbert-ft` fine-tunes the title encoder on
   your training titles (it learns what a title adds beyond channel, timing and format). On the
   earlier synthetic data it beat the frozen sentence-transformer (MAE 0.662 vs 0.683) but not

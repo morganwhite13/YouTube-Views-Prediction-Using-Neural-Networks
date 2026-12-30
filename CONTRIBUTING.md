@@ -12,7 +12,7 @@ pre-commit install        # optional: runs ruff on every commit
 
 ```bash
 ruff check . && ruff format --check .
-pytest                    # ~4 min, fully offline
+pytest                    # ~6 min, fully offline
 ```
 
 `tests/test_properties.py` feeds random valid inputs (any text, timezone, date or count) through
