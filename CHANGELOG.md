@@ -622,6 +622,14 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   kept or rejected on noise.
 - A model whose meta.json has no `created_at` no longer crashes `monitor` (give `--since`)
   or `update`, which now retrains it without the keep-better gate (which needs that time).
+- Backtest folds split by videos, as documented, not by snapshot rows: on the README data
+  "the first 50% of videos" was 57% of them, and test folds held 416 to 203 videos. Each
+  fold also reports `mae_log_newest` (each test video once, its newest snapshot), the error
+  to read for drift: the all-snapshot one moves with how often each fold's videos were
+  refreshed.
+- The monitor's 1.25x alarm was measured and kept: a healthy model trips it 5% of the time
+  at the 30-video minimum (whether new videos come one by one or channel by channel), under
+  1% from 60 videos.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

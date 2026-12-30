@@ -23,18 +23,31 @@ from .train import BlendedRegressor, TrainConfig
 
 def _up_to(df: pd.DataFrame, published: pd.Series, edge, fraction: float) -> np.ndarray:
     """Rows of the videos before a fold edge: those published before it, then videos published
-    exactly at it (in id order) while the rows so far are under ``fraction`` of all rows. With
-    distinct publish times that is everything up to the edge; with ties (date-only imports) a
-    whole day no longer lands on one side and leaves a fold empty or lopsided."""
+    exactly at it (in id order) while the videos so far are under ``fraction`` of all videos.
+    With distinct publish times that is everything up to the edge; with ties (date-only
+    imports) a whole day no longer lands on one side and leaves a fold empty or lopsided.
+    Videos, not rows: a video refreshed many times would otherwise count many times over."""
     mask = (published < edge).to_numpy().copy()
-    target, count = fraction * len(df), int(mask.sum())
-    tied = df.loc[published == edge, "video_id"]
-    for vid, n in tied.value_counts().sort_index().items():
+    target = fraction * df["video_id"].nunique()
+    count = df.loc[mask, "video_id"].nunique()
+    for vid in np.sort(df.loc[published == edge, "video_id"].unique()):
         if count >= target:
             break
         mask |= (df["video_id"] == vid).to_numpy()
-        count += int(n)
+        count += 1
     return mask
+
+
+def fold_edges(df: pd.DataFrame, folds: int, start: float) -> tuple[list, list[np.ndarray]]:
+    """The fold edges (publish times) and, per edge, the rows of the videos before it: the
+    first ``start``, ``start + step``, ... of the videos by publish date."""
+    published = df.groupby("video_id")["published_at"].transform("min")
+    fractions = np.linspace(start, 1.0, folds + 1)
+    # one value per video: by rows, the edges would follow how often videos were refreshed
+    # (on the README data "the first 50%" was 57% of the videos, and test folds held 416 to
+    # 203 videos)
+    edges = published.groupby(df["video_id"]).first().quantile(fractions).to_list()
+    return edges, [_up_to(df, published, e, f) for e, f in zip(edges, fractions, strict=True)]
 
 
 def backtest(
@@ -61,10 +74,7 @@ def backtest(
     cutoff could not have seen, so the folds can be slightly optimistic."""
     config = replace(config or TrainConfig(), ensemble=(config.ensemble if config else 2))
     df = add_channel_history(df).reset_index(drop=True)
-    published = df.groupby("video_id")["published_at"].transform("min")
-    fractions = np.linspace(start, 1.0, folds + 1)
-    edges = published.quantile(fractions).to_list()
-    before = [_up_to(df, published, e, f) for e, f in zip(edges, fractions, strict=True)]
+    edges, before = fold_edges(df, folds, start)
     gbm_ok = _lightgbm_available()
     rows = []
     for k in range(folds):
@@ -96,10 +106,17 @@ def backtest(
             log(f"fold {k + 1}: blend weight {weight:.0%} network")
         heuristic = ChannelHeuristic().fit(train, None, log_views(train["views"].to_numpy()))
         preds["channel heuristic"] = heuristic.predict(test, None)
+        # each test video once (its newest snapshot), as the training run's monitor reference:
+        # folds differ in how often their videos were refreshed, and at which ages, which
+        # moves the all-snapshot error without any drift
+        newest = (test.reset_index().sort_values("fetched_at")
+                  .drop_duplicates("video_id", keep="last")["index"].to_numpy())  # fmt: skip
         for name, pred in preds.items():
             m = regression_metrics(y_test, pred)
+            once = float(np.abs(np.asarray(pred)[newest] - y_test[newest]).mean())
             rows.append({"fold": k + 1, "test_until": str(hi.date()), "model": name,
-                         "n_test": len(test)} | m)  # fmt: skip
+                         "n_test": len(test), "n_test_videos": len(newest)} | m
+                        | {"mae_log_newest": once})  # fmt: skip
     return pd.DataFrame(rows)
 
 
@@ -111,6 +128,12 @@ def summarise(results: pd.DataFrame) -> pd.DataFrame:
             "folds": g["fold"].nunique(),
             "mae_log_mean": g["mae_log"].mean(),
             "mae_log_std": g["mae_log"].std(),
+            # once per video (newest snapshot): the per-fold trend to read for drift
+            **(
+                {"mae_log_newest_mean": g["mae_log_newest"].mean()}
+                if "mae_log_newest" in results
+                else {}
+            ),  # fmt: skip
             "within_2x_mean": g["within_2x"].mean(),
             "median_factor_error": g["median_factor_error"].mean(),
         }
