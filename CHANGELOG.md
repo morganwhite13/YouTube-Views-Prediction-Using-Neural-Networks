@@ -555,6 +555,10 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   backtest): blend MAE 0.494/0.500, network 0.505, LightGBM 0.551; backtest 0.543 ± 0.041,
   winning every fold. The p10–p90 range covers 88% with both seeds (83–93% by segment),
   above the 80% target. The early-views forecast figures are from the earlier data.
+- README explains the range's over-coverage, measured: the inner-split model the range is
+  calibrated on errs 16% more on its validation videos (blend MAE 0.59) than the final model
+  on the test videos (0.49–0.50), with ranges only ~5% wider, so the low side misses 4–5%
+  instead of 10%. Left as is: correcting it would need the test error at training time.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

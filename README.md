@@ -371,9 +371,14 @@ pre-publication signal can predict; that sets a floor on the error. The network 
 LightGBM trade places depending on the split (here the network is clearly ahead of LightGBM), and
 their blend (70% network here, chosen on an inner split) is at least as good as either. The
 blend's p10–p90 range is re-calibrated on that inner split too; here it covers 88% of outcomes
-(88% with the second seed too), above the 80% target, so the range is a little wide; the training report also breaks
-coverage down by channel size and video age (83–93% across those groups, widest for the
-smallest channels).
+(88% with the second seed too), above the 80% target, so the range is a little wide. That
+is the cost of calibrating without the test set: the smaller inner-split model errs more on
+its validation videos (MAE 0.59) than the final model does on the test videos (0.49–0.50),
+while its ranges are only ~5% wider, so the stretch fitted there is too generous here, mostly
+on the low side (4–5% of outcomes fall below p10, 7–8% above p90). It errs on the safe side;
+on your own data, check the coverage in the training report, which also breaks it down by
+channel size and video age (83–93% across those groups here, widest for the smallest
+channels).
 `ytviews tune` (16 trials, scored on an inner validation split that never touches the test
 set) chose the settings used. On real data, compare against the baselines
 yourself: they are in every report for that reason.
