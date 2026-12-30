@@ -448,7 +448,7 @@ setup if you want a like-for-like run.
 | `ytviews benchmark` | real-data benchmark: collect with your API key (resumable, quota-aware), train on time and unseen-channel splits, write `REAL_RESULTS.md` |
 | `ytviews digest` | a one-minute Markdown summary of a channel's week: growth, how new uploads are pacing, surprises, what to try next (`update --channel` writes one too) |
 | `ytviews monitor` | accuracy on videos published after the model was trained; says when to retrain |
-| `ytviews compare-models A B` | which of two models is better on the same unseen videos, with a paired bootstrap 95% interval |
+| `ytviews compare-models A B` | which of two models is better on the same unseen videos, with a paired 95% interval (bootstrapped over channels, whose videos share their errors) |
 | `ytviews batch` | predictions for every row of a CSV |
 | `ytviews suggest` | generate and rank title ideas (`--llm` adds Claude's) |
 | `ytviews serve` | HTTP API |

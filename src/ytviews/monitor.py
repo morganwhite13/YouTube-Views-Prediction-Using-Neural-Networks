@@ -55,7 +55,10 @@ def monitor(
     """Score the model on videos published after ``since`` (default: when it was trained)."""
     if predictor.target != "views":
         raise ValueError(f"this needs a views model; this model predicts {predictor.target}")
-    since = pd.Timestamp(since or predictor.meta["created_at"])
+    created = predictor.meta.get("created_at")  # every saved model has one, unless hand-edited
+    if since is None and not created:
+        raise ValueError("the model's meta.json has no created_at: give since")
+    since = pd.Timestamp(since or created)
     if since.tzinfo is None:
         since = since.tz_localize("UTC")
     df = add_channel_history(df)  # history may use any earlier video, old or new
@@ -84,13 +87,15 @@ def monitor(
         .reset_index()
         .sort_values("week")
     )
-    trained_at = pd.Timestamp(predictor.meta["created_at"])
-    if trained_at.tzinfo is None:
-        trained_at = trained_at.tz_localize("UTC")
     # any snapshot of a scored video fetched before training could have been trained on, not
-    # just its latest one
+    # just its latest one; with no training time, any may have been
     first_seen = df.loc[df["video_id"].isin(new["video_id"]), "fetched_at"].min()
-    in_sample = bool(since < trained_at and first_seen <= trained_at)
+    if created:
+        trained_at = pd.Timestamp(created)
+        trained_at = trained_at if trained_at.tzinfo else trained_at.tz_localize("UTC")
+        in_sample = bool(since < trained_at and first_seen <= trained_at)
+    else:
+        in_sample = True
     return MonitorResult(since, len(new), live, reference, weekly, in_sample)
 
 

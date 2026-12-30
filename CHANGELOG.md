@@ -615,6 +615,13 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   training, instead of the other channel-less videos as its channel's uploads.
 - The channel report's in-sample caveat checks every upload it scores, not only the newest
   30: a model trained on the older ones no longer passes as out-of-sample.
+- `compare-models` and `update`'s keep-better gate resample whole channels for their 95%
+  interval, not single videos: one channel's videos share their errors. On the README data
+  two models differing only by seed came out "significantly" different per video (interval
+  0.0008 to 0.0114) and not per channel (-0.0054 to 0.0186), so a retrained model could be
+  kept or rejected on noise.
+- A model whose meta.json has no `created_at` no longer crashes `monitor` (give `--since`)
+  or `update`, which now retrains it without the keep-better gate (which needs that time).
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

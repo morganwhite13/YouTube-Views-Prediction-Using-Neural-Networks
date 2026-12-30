@@ -82,14 +82,35 @@ def paired_comparison(
     name_b: str = "B",
     n_boot: int = 2000,
     seed: int = 0,
+    groups: np.ndarray | None = None,
 ) -> Comparison:
-    """Compare log-scale predictions of two models on the same targets ``y`` (log views)."""
+    """Compare log-scale predictions of two models on the same targets ``y`` (log views).
+
+    ``groups`` (e.g. channel ids): resample whole groups, not single videos. One channel's
+    videos share their errors, so resampling videos makes the interval too narrow: on the
+    README data two models differing only by seed came out "significantly" different
+    (interval 0.0008 to 0.0114) where resampling channels finds no difference (-0.0054 to
+    0.0186).
+    """
     err_a, err_b = np.abs(np.asarray(pred_a) - y), np.abs(np.asarray(pred_b) - y)
     n = len(y)
     if n == 0:
         return Comparison(name_a, name_b, 0, np.nan, np.nan, np.nan, np.nan)
     d = err_b - err_a
     rng = np.random.default_rng(seed)
+    if groups is not None and len(set(groups)) > 1:
+        codes, _ = pd.factorize(pd.Series(groups).fillna(""))  # no channel: one group
+        sums, counts = np.bincount(codes, d), np.bincount(codes)
+        k = len(counts)
+        boot = np.concatenate([
+            sums[p].sum(axis=1) / counts[p].sum(axis=1)  # the mean over the videos drawn
+            for p in (rng.integers(0, k, size=(min(4096, n_boot - i), k))
+                      for i in range(0, n_boot, 4096))
+        ])  # fmt: skip
+        low, high = np.quantile(boot, [0.025, 0.975])
+        return Comparison(
+            name_a, name_b, n, float(err_a.mean()), float(err_b.mean()), float(low), float(high)
+        )
     # in chunks: all n_boot resamples at once is n_boot x n x 8 bytes, twice (1.6 GB at 50k)
     chunk = max(1, min(n_boot, 2_000_000 // n))
     boot = np.concatenate([d[rng.integers(0, n, size=(min(chunk, n_boot - i), n))].mean(axis=1)
@@ -101,6 +122,9 @@ def paired_comparison(
 
 
 def _created_at(p: Predictor) -> pd.Timestamp:
+    if not p.meta.get("created_at"):  # every saved model has one, unless edited by hand
+        raise ValueError("the model's meta.json has no created_at, so the videos it can't "
+                         "have trained on are unknown; retrain it")  # fmt: skip
     t = pd.Timestamp(p.meta["created_at"])
     return t if t.tzinfo else t.tz_localize("UTC")
 
@@ -140,7 +164,8 @@ def compare_models(
     mid_a, mid_b = a.regressor.quantiles.index(0.5), b.regressor.quantiles.index(0.5)
     pred_a = np.log1p(a.predict_frame(latest))[:, mid_a]
     pred_b = np.log1p(b.predict_frame(latest))[:, mid_b]
-    out = paired_comparison(log_views(latest["views"].to_numpy()), pred_a, pred_b, *names)
+    out = paired_comparison(log_views(latest["views"].to_numpy()), pred_a, pred_b, *names,
+                            groups=latest["channel_id"].to_numpy())  # fmt: skip
     out.note = note
     return out
 
@@ -174,7 +199,8 @@ def gate_candidate(current: Predictor, candidate_dir: str | Path, df: pd.DataFra
     # saved unclipped; the current model's are clipped at 0 views, as every prediction is
     pred_candidate = np.log1p(rows["pred_median"].to_numpy(float).clip(min=0))
     y = log_views(rows["views"].to_numpy())
-    out = paired_comparison(y, pred_current, pred_candidate, *names)
+    out = paired_comparison(y, pred_current, pred_candidate, *names,
+                            groups=rows["channel_id"].to_numpy())  # fmt: skip
     out.b_finite = finite
     return out
 

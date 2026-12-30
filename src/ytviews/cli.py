@@ -1938,7 +1938,11 @@ def update(
             )
         reason = reason or "the model uses an older feature set"
     elif existing is not None:
-        if existing.target == "views":
+        undated = not existing.meta.get("created_at")  # a hand-edited meta.json
+        if undated:  # which videos are new to it is unknown: neither check can run
+            typer.echo("the model's meta.json has no created_at")
+            reason = reason or "the model has no training time"
+        elif existing.target == "views":
             verdict = monitor(existing, df_all).verdict
             typer.echo(f"monitor: {verdict}")
             if verdict.startswith("degraded"):
@@ -1962,7 +1966,8 @@ def update(
             cfg = config_from_dict(old["train_config"])
         # With a model to replace, train next to it and swap it in whole (and, for a working
         # model, only if the new one isn't worse): a crash never leaves a mix of old and new files.
-        gated = existing is not None and not outdated and existing.target == "views" and keep_better
+        gated = (existing is not None and not outdated and existing.target == "views"
+                 and keep_better and bool(existing.meta.get("created_at")))  # fmt: skip
         replacing = model.exists()
         target_dir = model.with_name(f".{model.name}-candidate") if replacing else model
         if target_dir != model and target_dir.exists():
