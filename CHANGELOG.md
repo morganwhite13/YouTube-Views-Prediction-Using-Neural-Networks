@@ -583,6 +583,18 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   - A video given without its length is "Short or not: unknown", not a known long-form video
     (with the Shorts flags all known in training, the missing flag was vouched for).
   The README data's model inputs are identical, so its figures stand.
+- Predictions for videos already out, or published "now", get the channel inputs training
+  gives them:
+  - Upload ages without their views no longer crash the prediction; the channel's video
+    count leaves out uploads after the video whether or not a total is given, never below 1.
+  - A channel total smaller than the uploads taken out of it gives an unknown average, not 0.
+  - A publish time a moment in the past ("publish now") counts as now: the video is added to
+    the count, and an upload from minutes before stays in its history and gap.
+  - Recent views given without ages for a video already out get a note on the prediction
+    (its own and later uploads can't be told apart), and `subscribers` is documented as the
+    count at publish time.
+  - Saving a model removes an old ONNX export before moving the new files in, so a save
+    stopped part-way can't leave the old export to load with them.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

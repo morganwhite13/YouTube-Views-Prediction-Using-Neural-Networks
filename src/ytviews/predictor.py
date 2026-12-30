@@ -19,6 +19,8 @@ import pandas as pd
 from .blend import BlendedRegressor
 from .features import SAME_UPLOAD_DAYS, FeatureBuilder, history_from_recent, numeric_frame
 
+PUBLISH_NOW_SLACK = timedelta(minutes=5)  # a publish time this old still counts as "now"
+
 if TYPE_CHECKING:
     from .train import NeuralRegressor
 
@@ -121,6 +123,8 @@ class VideoInput:
     """Everything the model needs to know about a video (none of it requires it to be live)."""
 
     title: str
+    # At publish time, as in training (estimated there from the channel's snapshots): for a
+    # video already out, a later count includes subscribers the video itself brought in
     subscribers: float | None = None
     description: str = ""
     tags: list[str] = field(default_factory=list)
@@ -188,25 +192,32 @@ class VideoInput:
         published = published.astimezone(timezone.utc)
         wait = 0.0 if self.history_as_of_publish else (published - now).total_seconds() / 86400
         count, total = self.channel_video_count, self.channel_total_views
-        planned = published >= now
+        # "publish now" timestamps are a moment old by the time they get here: not yet out
+        planned = published >= now - PUBLISH_NOW_SLACK
+        if planned:
+            wait = max(wait, 0.0)
         # denominators: count - 1 when the count includes the video and total excludes it
         others = 1.0 if planned else 0.0
         if count is not None:
             # Training counts the video itself (features._video_count_at_publish); a planned
             # video isn't in the channel's count yet, so it is added here.
             count = float(count) + planned
-            if total is not None and not planned and not self.history_as_of_publish and ages:
+            if not planned and not self.history_as_of_publish and ages:
                 # A video already out: as in training, the count and total views are as of
-                # its publishing (later uploads left out) and its own views aren't "others"
-                v, a = np.asarray(views, float), np.asarray(ages, float) + wait
+                # its publishing (later uploads left out) and its own views aren't "others".
+                # The count needs only the ages; the total, the views too.
+                a = np.asarray(ages, float) + wait
                 later, own = a < -SAME_UPLOAD_DAYS, np.abs(a) <= SAME_UPLOAD_DAYS
-                count -= float(later.sum())
-                total = float(total) - float(v[later].sum()) - float(v[own].sum())
-                others = 1.0 if own.any() else 0.0  # its own views unknown: still in total
-        # others' views / others (count includes the video itself); 0 views is a real 0
+                count = max(count - float(later.sum()), 1.0)  # clipped as in training
+                if total is not None and len(views) == len(ages):
+                    v = np.asarray(views, float)
+                    total = float(total) - float(v[later].sum()) - float(v[own].sum())
+                    others = 1.0 if own.any() else 0.0  # its own views unknown: still in total
+        # others' views / others (count includes the video itself); 0 views is a real 0, but
+        # a total below the uploads taken out of it doesn't fit: unknown, as in training
         avg = (
-            max(float(total), 0.0) / (count - others)
-            if total is not None and count is not None and count - others > 0
+            float(total) / (count - others)
+            if total is not None and count is not None and count - others > 0 and total >= 0
             else np.nan
         )
         row = {
@@ -230,9 +241,22 @@ class VideoInput:
         }
         row.update(history_from_recent(self.recent_video_views, self.recent_video_age_days, wait))
         # history as of publish: its ages are gaps already (no wait to add)
-        row["gap_days"] = self._gap_days(published, published if self.history_as_of_publish
+        at = max(published, now) if planned else published  # "now", a moment old: now
+        row["gap_days"] = self._gap_days(at, published if self.history_as_of_publish
                                          else now)  # fmt: skip
         return row
+
+    def input_notes(self) -> tuple[str, ...]:
+        """Caveats about the inputs themselves (shown with the prediction)."""
+        now = self._now()
+        published = self.published_at or now
+        published = published if published.tzinfo else published.replace(tzinfo=timezone.utc)
+        out = not self.history_as_of_publish and published < now - PUBLISH_NOW_SLACK
+        if out and self.recent_video_views and not self.recent_video_age_days:
+            return ("recent uploads given without their ages: for a video already out, the "
+                    "ones after it (and the video itself) can't be left out of its channel "
+                    "history, as in training; give recent_video_age_days",)  # fmt: skip
+        return ()
 
     def with_fixed_gap(self, at: datetime | None = None) -> VideoInput:
         """This video with the gap since the channel's last upload fixed at its value for a
@@ -309,13 +333,15 @@ class Predictor:
         try:
             self._write(tmp)
             gbm = (tmp / GBM_FILE).exists()
+            # Files the new model doesn't have go first: an old ONNX export (or LightGBM part)
+            # left beside a half-moved new model would load with it
+            for stale in ("network.onnx", "network.onnx.data", "network.json"):
+                (path / stale).unlink(missing_ok=True)
+            if not gbm:
+                (path / GBM_FILE).unlink(missing_ok=True)
             for name in (GBM_FILE, MODEL_FILE, FEATURES_FILE, META_FILE):  # meta.json last
                 if (tmp / name).exists():
                     os.replace(tmp / name, path / name)
-            if not gbm:
-                (path / GBM_FILE).unlink(missing_ok=True)
-            for stale in ("network.onnx", "network.onnx.data", "network.json"):  # old export
-                (path / stale).unlink(missing_ok=True)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         return path
@@ -405,8 +431,10 @@ class Predictor:
         m = self.regressor.quantiles.index(0.5)
         notes = self.features.range_notes(df, num)
         return [
-            Prediction(float(r[0]), float(r[m]), float(r[-1]), self.coverage, tuple(n))
-            for r, n in zip(q, notes, strict=True)
+            Prediction(
+                float(r[0]), float(r[m]), float(r[-1]), self.coverage, tuple(n) + v.input_notes()
+            )  # fmt: skip
+            for r, n, v in zip(q, notes, videos, strict=True)
         ]
 
     def explain(self, video: VideoInput, reference: VideoInput | None = None):
