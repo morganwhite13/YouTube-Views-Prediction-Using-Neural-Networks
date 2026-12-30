@@ -67,12 +67,16 @@ def enrich(store: Any, db: Path, log: Callable[[str], None] = print) -> None:
     from .collect import detect_shorts, download_thumbnails
     from .images import thumbnail_dir_for
 
+    # Separate steps: youtube.com blocked doesn't stop thumbnails from i.ytimg.com
     try:
         log(f"Shorts check: {detect_shorts(store)}")
+    except OSError as exc:
+        log(f"Skipped the Shorts check ({exc}); Shorts are guessed from their length")
+    try:
         ok, failed = download_thumbnails(store, thumbnail_dir_for(db))
         log(f"Thumbnails: {ok} new, {failed} failed")
     except OSError as exc:
-        log(f"Skipped Shorts/thumbnails ({exc}); the model works without them")
+        log(f"Skipped thumbnails ({exc}); the model works without them")
 
 
 def _table(metrics: dict[str, dict[str, float]]) -> list[str]:

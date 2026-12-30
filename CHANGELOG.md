@@ -559,6 +559,18 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   calibrated on errs 16% more on its validation videos (blend MAE 0.59) than the final model
   on the test videos (0.49–0.50), with ranges only ~5% wider, so the low side misses 4–5%
   instead of 10%. Left as is: correcting it would need the test error at training time.
+- Collection:
+  - `collect --trending` with an invalid or restricted API key reports the API error (exit 1)
+    instead of "stored 0 videos": skipping a refused chart is kept for single region or
+    category pairs, not when every pair is refused.
+  - Running out of quota on a search's second or third page keeps the channels its earlier
+    pages found (100 units each) and samples them before stopping.
+  - The offline cutoff for Shorts checks and thumbnail downloads also stops a run that loses
+    its connection part-way (it used to apply only before the first success, so an outage
+    cost one timeout per remaining video), and a thumbnail server answering 404s for removed
+    videos counts as reachable.
+  - `ytviews benchmark` downloads thumbnails when youtube.com is blocked (the Shorts check
+    and the downloads are separate steps, as in `update`).
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

@@ -310,7 +310,12 @@ class YouTubeClient:
             kwargs["regionCode"] = region
         found: dict[str, None] = {}
         for _ in range(SEARCH_MAX_PAGES):
-            resp = self._execute(self._service.search().list(**kwargs), COST_SEARCH)
+            try:
+                resp = self._execute(self._service.search().list(**kwargs), COST_SEARCH)
+            except QuotaExceeded as exc:
+                # pages already read were paid for: the caller can still sample their channels
+                exc.channel_ids = list(found)[:max_results]
+                raise
             before = len(found)
             found.update(dict.fromkeys(i["snippet"]["channelId"] for i in resp.get("items", [])))
             token = resp.get("nextPageToken")

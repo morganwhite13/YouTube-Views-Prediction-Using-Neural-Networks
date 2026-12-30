@@ -144,9 +144,11 @@ def collect_trending(
     total = 0
     channel_ids: list[str] = []
     stopped: QuotaExceeded | None = None
+    pairs, failed = 0, None
     try:
         for region in regions:
             for cat in category_ids:
+                pairs += 1
                 try:
                     found = client.trending(region=region, category_id=cat, max_videos=max_videos)
                 except QuotaExceeded:
@@ -157,12 +159,18 @@ def collect_trending(
                     if http_status(exc) is None:
                         raise
                     log.warning("Skipping trending %s/%s: %s", region, cat or "all", exc)
+                    failed = (failed or 0) + 1
+                    last_error = exc
                     continue
                 vids = _filtered(found, **filters)
                 total += store.upsert_videos(vids, source=f"trending:{region}:{cat or 'all'}")
                 channel_ids += [v["channel_id"] for v in vids]
     except QuotaExceeded as exc:  # still sample the channels already found, as far as it goes
         stopped = exc
+    if stopped is None and pairs and failed == pairs:
+        # every pair refused: not "no chart here" but the key or the API (an invalid key is a
+        # 400 too), which the caller reports as such instead of "stored 0 videos"
+        raise last_error
     channel_ids = list(dict.fromkeys(channel_ids))
     if stopped is not None:
         if expand_channels and channel_ids:
@@ -207,16 +215,24 @@ def collect_search(
     """
     total, seen = 0, set()
     for q in queries:
-        found = client.search_channel_ids(
-            q, category_id=category_id, max_results=channels_per_query,
-            language=filters.get("language", "en"),  # as keep_video defaults
-        )  # fmt: skip
+        stopped = None
+        try:
+            found = client.search_channel_ids(
+                q, category_id=category_id, max_results=channels_per_query,
+                language=filters.get("language", "en"),  # as keep_video defaults
+            )  # fmt: skip
+        except QuotaExceeded as exc:  # mid-query: sample the pages already paid for, then stop
+            found, stopped = getattr(exc, "channel_ids", None), exc
+            if not found:
+                raise
         new = [c for c in dict.fromkeys(found) if c not in seen]
         seen.update(new)
         total += collect_channels(
             client, store, new, max_videos_per_channel=max_videos_per_channel,
             source="search", progress=progress, skip_fresh_days=skip_fresh_days, **filters,
         )  # fmt: skip
+        if stopped is not None:
+            raise stopped
     return total
 
 
@@ -241,7 +257,7 @@ def refresh(client: YouTubeClient, store: VideoStore, include_channels: bool = T
     return n
 
 
-OFFLINE_AFTER = 8  # network errors in a row, with no success yet, that mean "offline"
+OFFLINE_AFTER = 8  # network errors in a row that mean "offline"
 
 
 class _OfflineBreaker:
@@ -250,22 +266,25 @@ class _OfflineBreaker:
     Each request already handles its own failure; without this, a blackholed connection costs
     one timeout per stored video (hours for a large store), and callers' "skip when offline"
     branch (``except OSError``) never runs. After ``OFFLINE_AFTER`` network errors in a row
-    before any success, the rest are skipped and :meth:`check` raises OSError.
+    (at the start or after a connection lost part-way), the rest are skipped and
+    :meth:`check` raises OSError.
     """
 
     def __init__(self, what: str) -> None:
         self.what, self.lock = what, threading.Lock()
-        self.misses, self.succeeded, self.tripped = 0, False, False
+        self.misses, self.tripped = 0, False
 
     def network_error(self) -> None:
         with self.lock:
             self.misses += 1
-            if not self.succeeded and self.misses >= OFFLINE_AFTER:
+            if self.misses >= OFFLINE_AFTER:
                 self.tripped = True
 
     def ok(self) -> None:
+        """The server answered (any HTTP answer, a 404 included)."""
         with self.lock:
-            self.succeeded = True
+            if not self.tripped:
+                self.misses = 0
 
     def check(self) -> None:
         if self.tripped:
@@ -311,6 +330,8 @@ def download_thumbnails(
         except Exception as exc:
             if _is_network_error(exc):
                 breaker.network_error()
+            elif isinstance(exc, urllib.error.HTTPError):
+                breaker.ok()  # the server answered (a 404 for a removed video): it is reachable
             log.debug("thumbnail %s failed: %s", vid, exc)
             return False
 
