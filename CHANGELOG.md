@@ -595,6 +595,16 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
     count at publish time.
   - Saving a model removes an old ONNX export before moving the new files in, so a save
     stopped part-way can't leave the old export to load with them.
+- The early-views forecast (`track`):
+  - Models calibrated on too few snapshot pairs for the scaled range now ramp their fixed
+    range in near term too, so a forecast hours ahead is no longer as wide as one months out.
+  - Views under an hour old are refused (the model's ages start at an hour, so earlier views
+    were compared with an hour's worth and read as behind pace); the API asks for at least
+    1 hour and the digest skips such uploads.
+  - A `published_at` that is not in the past, with views already counted, is refused rather
+    than scored as a planned upload.
+  - The caveats a prediction carries (inputs outside the training data, recent views without
+    ages) now come with the forecast too, in the CLI and the API's `notes`.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

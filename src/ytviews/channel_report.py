@@ -14,6 +14,7 @@ import pandas as pd
 
 from .analysis import outliers, title_terms
 from .categories import CATEGORY_NAMES
+from .features import MIN_AGE_DAYS
 from .predictor import Predictor, VideoInput
 from .report_html import CSS, FONTS, _fmt_views, _sup
 
@@ -251,7 +252,8 @@ def live_uploads(
     age = (latest["fetched_at"] - latest["published_at"]).dt.total_seconds() / 86400
     rows = []
     for (_, row), a in zip(latest.iterrows(), age, strict=True):
-        if not 0 < a < min(max_age_days, horizon_days):
+        # under an hour: too early to compare with the model (its ages start there)
+        if not MIN_AGE_DAYS <= a < min(max_age_days, horizon_days):
             continue
         if now is not None and (cutoff - row["published_at"]).total_seconds() / 86400 >= min(
             max_age_days, horizon_days

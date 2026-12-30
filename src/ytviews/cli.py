@@ -717,7 +717,10 @@ def track(
             video.published_at = datetime.now(timezone.utc) - timedelta(hours=hours)
     if hours <= 0:
         raise typer.BadParameter("the video must have been published before it was fetched")
-    nc = p.track(video, views, hours / 24)
+    try:
+        nc = p.track(video, views, hours / 24)
+    except ValueError as exc:  # under an hour old, or published after it was counted
+        raise typer.BadParameter(str(exc)) from exc
     pace = nc.vs_expected
     typer.echo(
         f"After {hours:.3g} hours the model expected ~{_fmt(nc.expected_views)} views; "
@@ -729,6 +732,8 @@ def track(
             "the current pace holds. Run `ytviews refresh` over time and retrain.",
             fg="yellow",
         )
+    for note in nc.notes:
+        typer.secho(f"Note: {note}", fg="yellow")
     typer.echo("\nForecast:")
     for r in nc.forecast.itertuples():
         typer.echo(f"  day {r.days:>4g}: {_fmt(r.median):>7}  ({_fmt(r.low)} - {_fmt(r.high)})")

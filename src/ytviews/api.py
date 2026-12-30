@@ -131,7 +131,10 @@ class CompareRequest(BaseModel):
 class TrackRequest(BaseModel):
     video: Video
     observed_views: float = Field(..., ge=0, le=1e12, examples=[12000])
-    observed_hours: float = Field(..., gt=0, le=24 * 365 * 20, examples=[24])
+    observed_hours: float = Field(
+        ..., ge=1, le=24 * 365 * 20, examples=[24],
+        description="At least 1: the model's ages start at an hour",
+    )  # fmt: skip
 
 
 class PublishTimesRequest(BaseModel):
@@ -439,12 +442,16 @@ def create_app(
         if p.target != "views":
             raise HTTPException(422, f"/track needs a views model; this model predicts {p.target}")
         with _materialise(req.video) as (v, _):
-            nc = p.track(v, req.observed_views, req.observed_hours / 24)
+            try:
+                nc = p.track(v, req.observed_views, req.observed_hours / 24)
+            except ValueError as exc:  # e.g. a published_at after the views were counted
+                raise HTTPException(422, str(exc)) from exc
         return {
             "expected_views_so_far": nc.expected_views,
             "vs_expected": nc.vs_expected,
             "calibrated": nc.calibrated,
             "forecast": _records(nc.forecast),
+            "notes": list(nc.notes),
         }
 
     @api.post("/publish-times", dependencies=protected)

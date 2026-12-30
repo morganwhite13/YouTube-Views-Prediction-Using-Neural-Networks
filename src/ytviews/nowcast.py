@@ -30,13 +30,13 @@ and keeps the model's own range; ``calibrated`` is then False and callers should
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import timedelta
+from datetime import timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
 
-from .features import age_days, log_views
+from .features import MIN_AGE_DAYS, age_days, log_views
 
 if TYPE_CHECKING:  # pragma: no cover
     from .features import FeatureBuilder
@@ -140,6 +140,11 @@ def surprise_ahead(nc: dict, e1, age_early, horizon):
     return (1 - w) * e1 + w * fitted
 
 
+def _ramped(width: np.ndarray, w: np.ndarray) -> np.ndarray:
+    """A range side's width ramped in from MIN_SPREAD (w = 0) to its full size (w = 1)."""
+    return np.where(width > MIN_SPREAD, MIN_SPREAD + w * (width - MIN_SPREAD), width)
+
+
 @dataclass
 class Nowcast:
     observed_views: float
@@ -147,6 +152,7 @@ class Nowcast:
     expected_views: float  # what the model expected by now, before seeing any views
     calibrated: bool
     forecast: pd.DataFrame  # days, low, median, high
+    notes: tuple[str, ...] = ()  # caveats about the inputs, as with a prediction
 
     @property
     def vs_expected(self) -> float:
@@ -160,8 +166,10 @@ def track(
     observed_age_days: float,
     days: tuple[float, ...] = (1, 3, 7, 14, 30, 90, 180, 365),
 ) -> Nowcast:
-    if observed_age_days <= 0:
-        raise ValueError("observed_age_days must be positive")
+    if observed_age_days < MIN_AGE_DAYS:
+        # the model's expectation is never younger than an hour (ages are clipped there in
+        # training): earlier views would be compared with an hour's worth, and read as behind
+        raise ValueError("the views must be at least an hour old to compare with the model")
     if predictor.target != "views":
         raise ValueError(
             f"forecasting from early views needs a views model, not {predictor.target}"
@@ -174,6 +182,11 @@ def track(
         # by the video's own clock: a snapshot's (as_of) or now
         published = video._now() - timedelta(days=float(observed_age_days))
         video = replace(video, published_at=published)
+    else:
+        published = video.published_at
+        published = published if published.tzinfo else published.replace(tzinfo=timezone.utc)
+        if published >= video._now():
+            raise ValueError("published_at is not in the past, but the video already has views")
     now = replace(video, age_days=float(observed_age_days))
     m1 = float(reg.predict(feats.transform(pd.DataFrame([now.to_row()])))[0])
     e1 = float(log_views(observed_views)) - m1
@@ -192,8 +205,12 @@ def track(
             w = np.clip(ahead / np.log(MIN_RATIO), 0.0, 1.0)
             scale = MIN_SPREAD + w * (scale - MIN_SPREAD)
         low, high = median + nc["resid_qz"][0] * scale, median + nc["resid_qz"][1] * scale
-    elif nc.get("resid_q"):  # models saved before the scaled range: one fixed width
-        low, high = median + nc["resid_q"][0], median + nc["resid_q"][1]
+    elif nc.get("resid_q"):  # too few pairs for the scaled range (or saved before it): fixed
+        lo_q, hi_q = (np.asarray(v, float) for v in nc["resid_q"])
+        if nc.get("form") == RAMP:  # ramped in from its narrowest, as the scaled range is
+            w = np.clip(ahead / np.log(MIN_RATIO), 0.0, 1.0)
+            lo_q, hi_q = -_ramped(-lo_q, w), _ramped(hi_q, w)
+        low, high = median + lo_q, median + hi_q
     else:  # uncalibrated: keep the model's own (wider) range around the shifted median
         low = np.log1p(base["low"].to_numpy()) + shift
         high = np.log1p(base["high"].to_numpy()) + shift
@@ -206,10 +223,13 @@ def track(
             "high": np.maximum.accumulate(np.maximum(np.expm1(high), floor)),
         }
     )
+    row = pd.DataFrame([now.to_row()])
+    notes = tuple(feats.range_notes(row)[0]) + now.input_notes()
     return Nowcast(
         observed_views=float(observed_views),
         observed_age_days=float(observed_age_days),
         expected_views=float(np.expm1(m1)),
         calibrated=bool(nc.get("calibrated")),
         forecast=out,
+        notes=notes,
     )

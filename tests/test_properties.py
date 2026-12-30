@@ -152,6 +152,13 @@ def _client(path, test_client, create_app):
     age=st.floats(1 / 24, 400, allow_nan=False),
 )
 def test_live_forecasts_are_ordered_and_never_below_what_is_seen(predictor, video, observed, age):
+    published = video.published_at
+    if published is not None:
+        published = published if published.tzinfo else published.replace(tzinfo=timezone.utc)
+        if published >= video._now():  # views on a video not out yet: refused, not scored
+            with pytest.raises(ValueError, match="not in the past"):
+                predictor.track(video, observed, age)
+            return
     nc = predictor.track(video, observed, age)
     f = nc.forecast
     assert (f["days"] > age).all() or len(f) == 1
