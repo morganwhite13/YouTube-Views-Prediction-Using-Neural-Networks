@@ -135,6 +135,10 @@ def _video_from_row(
     """
     tags = row.get("tags")
     thumb = row.get("thumbnail_path")
+    if row.get("channel_id") == "":
+        # no channel (an old import): the other channel-less videos aren't its uploads, and
+        # training gives such rows no history or gap
+        earlier = earlier.iloc[:0]
     count, avg = row.get("channel_video_count"), np.nan
     if at_publish is not None and row.get("video_id") in at_publish.index:
         count, avg = at_publish.loc[row["video_id"], ["channel_video_count", "channel_avg_views"]]
@@ -323,8 +327,12 @@ def pulse(
         channel_id=channel_id,
         subscribers=ch.get("subscribers"),
         channel_video_count=ch.get("channel_video_count"),
+        # the totals too, and when they were fetched: training's count and average at
+        # publish (channel_at_publish) need them, or the average is unknown
+        channel_views=ch.get("channel_views"),
+        channel_fetched_at=ch.get("fetched_at"),
     )
-    for col in ("published_at", "fetched_at"):
+    for col in ("published_at", "fetched_at", "channel_fetched_at"):
         df[col] = pd.to_datetime(df[col], utc=True)
     live = live_uploads(predictor, df, channel_id, max_age_days=horizon_days,
                         horizon_days=horizon_days)  # fmt: skip
@@ -382,8 +390,9 @@ def _trained_on_channel(predictor: Predictor, latest: pd.DataFrame, videos: pd.D
     was made (with or without a refit: the train split holds most of the videos)."""
     from .competitors import _seen_in_training
 
-    return _seen_in_training(predictor, latest, videos, [latest["channel_id"].iloc[0]]) \
-        if len(latest) else False  # fmt: skip
+    # every upload: the report scores and plots them all, not only the newest
+    return _seen_in_training(predictor, latest, videos, [latest["channel_id"].iloc[0]],
+                             recent=None) if len(latest) else False  # fmt: skip
 
 
 def channel_report_html(

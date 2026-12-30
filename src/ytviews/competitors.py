@@ -178,7 +178,9 @@ def compare_channels(
     return ChannelComparison(table, raw, names, hints, in_sample)
 
 
-def _seen_in_training(predictor, latest, df, channel_ids) -> bool:
+def _seen_in_training(predictor, latest, df, channel_ids, recent=RECENT_UPLOADS) -> bool:
+    """Whether any of the channels' ``recent`` newest uploads (all with None) were fetched
+    before the model was made."""
     created = predictor.meta.get("created_at")
     if not created:
         return predictor.meta.get("trained_on") == "all data"
@@ -186,7 +188,7 @@ def _seen_in_training(predictor, latest, df, channel_ids) -> bool:
     trained_at = trained_at if trained_at.tzinfo else trained_at.tz_localize("UTC")
     # the recent uploads each channel is compared on, not its whole history
     ids = pd.concat([
-        latest[latest["channel_id"] == c].sort_values("published_at").tail(RECENT_UPLOADS)
+        latest[latest["channel_id"] == c].sort_values("published_at").tail(recent or len(latest))
         for c in channel_ids
     ])["video_id"]  # fmt: skip
     first_seen = df.loc[df["video_id"].isin(ids), "fetched_at"].min()

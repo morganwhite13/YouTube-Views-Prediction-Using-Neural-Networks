@@ -609,6 +609,12 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   upload with the channel figures training gives it: the video count and average views at
   publish, from training's own code. Before, the channel's total views were left out (the
   average read as unknown) and the count was the one at the latest fetch.
+- `ytviews pulse` passes the channel's total views and their fetch time too, so live uploads
+  get training's count and average at publish rather than an unknown average.
+- A stored video with no channel id (an old import) gets no channel history or gap, as in
+  training, instead of the other channel-less videos as its channel's uploads.
+- The channel report's in-sample caveat checks every upload it scores, not only the newest
+  30: a model trained on the older ones no longer passes as out-of-sample.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
