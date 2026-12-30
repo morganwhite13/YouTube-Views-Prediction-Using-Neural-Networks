@@ -212,11 +212,28 @@ def add_channel_history(df: pd.DataFrame, window: int = HISTORY_WINDOW) -> pd.Da
     # ...and the uploads that came after the video (up to the channel fetch): their views are
     # in the total but weren't there when it went up
     later_n, later_views = _later_uploads(df, latest, when, snaps)
-    others = (df["channel_views"] - own - later_views).clip(lower=0)
+    # Below 0 the totals don't fit together (the video's own count is from long after the
+    # channel's): unknown, so the subscriber-based fill applies, not "the others get 0 views"
+    others = (df["channel_views"] - own - later_views).where(lambda o: o >= 0)
+    # Totals from well after the video's last snapshot hold views it gained since, which
+    # can't be subtracted: they'd count as "the other videos" (a viral video's own growth).
+    # Unknown instead. Views grow roughly with log age, so a gap that is small next to the
+    # video's age then adds little: allowed (the same run's snapshots are minutes apart).
+    last = df.groupby("video_id")["fetched_at"].transform("max").to_numpy("datetime64[ns]")
+    age_then = np.maximum(last - df["published_at"].to_numpy("datetime64[ns]"),
+                          np.timedelta64(0, "h"))  # fmt: skip
+    slack = np.maximum(LEAK_SLACK, age_then * LEAK_SLACK_FRACTION)
+    others = others.where(~(when > last + slack) | pre)
     before = vids - later_n + pre  # the count at publish, the video itself included
     df["channel_avg_views"] = np.where(before > 1, others / (before - 1).clip(lower=1), np.nan)
     df["channel_video_count"] = _video_count_at_publish(df, latest)
     return df
+
+
+# Channel totals may be this long after a video's last snapshot (or this share of its age
+# then, if longer) before its unseen growth makes the channel average unknown.
+LEAK_SLACK = np.timedelta64(12, "h")
+LEAK_SLACK_FRACTION = 0.1
 
 
 def _total_time(df: pd.DataFrame) -> np.ndarray:
@@ -292,8 +309,21 @@ def _video_count_at_publish(df: pd.DataFrame, latest: pd.DataFrame) -> pd.Series
     if count.isna().all():
         return count
     later, _ = _later_uploads(df, latest)
-    pre = _total_time(df) < df["published_at"].to_numpy("datetime64[ns]")  # not counted yet
-    return (count - later + pre).clip(lower=1).where(count.notna())
+    when = _total_time(df)
+    published = df["published_at"].to_numpy("datetime64[ns]")
+    pre = when < published  # not counted yet
+    # ...nor were the stored uploads between that old snapshot and this video
+    between = np.zeros(len(df))
+    if pre.any():
+        channel = df["channel_id"].to_numpy()
+        for c, g in latest.groupby("channel_id"):
+            rows = np.flatnonzero((channel == c) & pre)
+            if len(rows):
+                times = np.sort(g["published_at"].to_numpy("datetime64[ns]"))
+                between[rows] = np.searchsorted(times, published[rows], side="left") - (
+                    np.searchsorted(times, when[rows], side="right")
+                )
+    return (count - later + pre + np.maximum(between, 0)).clip(lower=1).where(count.notna())
 
 
 HISTORY_COLUMNS = [

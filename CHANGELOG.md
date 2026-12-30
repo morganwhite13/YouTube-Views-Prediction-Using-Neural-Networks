@@ -538,6 +538,15 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   expectations" too), and its in-sample note works like the channel report's: "may have
   been trained on these videos" for a model without a refit, none for videos collected
   after the model was made.
+- Training inputs from channels with several snapshots (real collections refreshed over
+  time; the synthetic data has one snapshot per channel, so its inputs and the README
+  figures are unchanged):
+  - The channel average is unknown, not inflated, when the channel's totals come from well
+    after the video's last snapshot (a young viral video's own later views counted as "the
+    other videos"), and unknown, not 0, when the totals don't fit together.
+  - Subscribers at publish time rise from the last snapshot before it no faster than the
+    existing growth cap, so a video's own subscriber surge doesn't raise its input.
+  - The video count at publish counts the stored uploads since an old channel snapshot.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

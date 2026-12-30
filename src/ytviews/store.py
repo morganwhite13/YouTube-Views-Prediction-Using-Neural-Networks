@@ -501,6 +501,13 @@ def subscribers_at_publish(df: pd.DataFrame, snaps: pd.DataFrame) -> pd.Series:
         after = np.clip(tp - t[-1], 0, MAX_EXTRAPOLATION_DAYS)
         cap = np.log(MAX_EXTRAPOLATED_FACTOR)
         est = np.interp(tp, t, y)  # flat outside the snapshots ...
+        # Between two snapshots, rise (or fall) from the last one before publishing at most as
+        # fast as MAX_GROWTH_PER_DAY: a later snapshot includes the subscribers the video itself
+        # brought in, and a viral upload would otherwise raise its own input.
+        k = np.clip(np.searchsorted(t, tp, side="right") - 1, 0, len(t) - 1)
+        within = (tp > t[0]) & (tp < t[-1])
+        step = MAX_GROWTH_PER_DAY * np.maximum(tp - t[k], 0)
+        est = np.where(within, np.clip(est, y[k] - step, y[k] + step), est)
         est = est + np.clip(rate * (before + after), -cap, cap)  # ... plus bounded growth
         out[rows] = np.exp(est).round()
     return out
