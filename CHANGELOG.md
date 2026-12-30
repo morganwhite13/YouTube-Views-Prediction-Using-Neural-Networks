@@ -547,6 +547,10 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   - Subscribers at publish time rise from the last snapshot before it no faster than the
     existing growth cap, so a video's own subscriber surge doesn't raise its input.
   - The video count at publish counts the stored uploads since an old channel snapshot.
+- The synthetic data gives each channel a snapshot from the previous refresh too (45 days
+  earlier: the uploads out by then and their views then), as a real refreshed store has, so
+  training exercises the multi-snapshot channel inputs. Accuracy is unchanged within seed
+  noise (blend MAE, two seeds, same data otherwise: 0.491/0.485 before, 0.491/0.489 after).
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

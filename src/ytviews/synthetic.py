@@ -55,6 +55,9 @@ def _timing_effect(published: datetime) -> float:
     return effect
 
 
+PREVIOUS_REFRESH_DAYS = 45.0  # snapshots this far apart, channels and videos alike
+
+
 def generate_records(
     n_channels: int = 120,
     videos_per_channel: tuple[int, int] = (12, 40),
@@ -94,6 +97,7 @@ def generate_records(
         else:
             start = now - timedelta(days=float(span + rng.uniform(30, 600)))
         total_views = 0.0
+        prev_views, prev_videos = 0.0, 0  # as at the previous refresh
         day = start
         for v in range(n_videos):
             # gaps added up, so uploads are in date order (jittering each whole offset
@@ -157,7 +161,7 @@ def generate_records(
             }
             # Snapshots 45 days apart, plus, for videos under 30 days old, the twice-weekly
             # refreshes of recent uploads that the scheduled `collect` workflow makes.
-            offsets = [45.0 * s for s in range(snapshots)]
+            offsets = [PREVIOUS_REFRESH_DAYS * s for s in range(snapshots)]
             young_days = (now - published).total_seconds() / 86400
             if young_days < 30:
                 offsets += [3.5 * k for k in range(1, 9) if 3.5 * k < young_days]
@@ -177,16 +181,25 @@ def generate_records(
                 )
                 if s == 0:
                     total_views += views
-        channels.append(
-            {
-                "channel_id": cid,
-                "channel_title": f"Synthetic Channel {c}",
-                "subscribers": int(subs),
-                "channel_views": int(total_views * 1.5),
-                "channel_video_count": n_videos + int(rng.integers(0, 50)),
-                "fetched_at": now.isoformat(),
-            }
-        )
+                elif offset == PREVIOUS_REFRESH_DAYS:
+                    prev_views += views
+                    prev_videos += 1
+        extra = int(rng.integers(0, 50))  # uploads not collected (older ones, removed...)
+        channel = {"channel_id": cid, "channel_title": f"Synthetic Channel {c}",
+                   "subscribers": int(subs)}  # fmt: skip
+        if snapshots > 1 and prev_videos:
+            # The channel as at the previous refresh, as a real store has it: the totals of the
+            # uploads out by then (the same subscribers: views were drawn from that count).
+            channels.append(channel | {
+                "channel_views": int(prev_views * 1.5),
+                "channel_video_count": prev_videos + extra,
+                "fetched_at": (now - timedelta(days=PREVIOUS_REFRESH_DAYS)).isoformat(),
+            })  # fmt: skip
+        channels.append(channel | {
+            "channel_views": int(total_views * 1.5),
+            "channel_video_count": n_videos + extra,
+            "fetched_at": now.isoformat(),
+        })  # fmt: skip
     return videos, channels
 
 
