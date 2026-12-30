@@ -388,13 +388,15 @@ everything before each cutoff, test on the next slice). On the same synthetic da
 
 | model | mean MAE (log) over 4 folds | spread (std) | within 2× |
 |---|---|---|---|
-| **blend** | **0.543** | 0.041 | 70% |
-| neural net only | 0.554 | 0.041 | 69% |
-| LightGBM | 0.600 | 0.058 | 65% |
-| channel heuristic | 0.753 | 0.025 | 53% |
+| **blend** | **0.556** | 0.040 | 68% |
+| neural net only | 0.569 | 0.037 | 68% |
+| LightGBM | 0.611 | 0.051 | 65% |
+| channel heuristic | 0.751 | 0.013 | 53% |
 
-*(Tuned settings, 5-network ensembles. The blend's mix is chosen in each fold as training
-chooses it: 50%, 60%, 60% and 70% network.)*
+*(Tuned settings, 5-network ensembles. Each fold tests the next 366 videos by publish date.
+The blend's mix is chosen in each fold as training chooses it: 40%, 40%, 60% and 70% network.
+Counting each test video once, by its newest snapshot, gives nearly the same means: blend
+0.554, neural net 0.568.)*
 
 The blend wins in every fold. The learned models are weakest in the earliest folds, where they
 have the least training data, and best in the latest; the channel heuristic changes less.

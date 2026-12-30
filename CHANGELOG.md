@@ -626,7 +626,8 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   "the first 50% of videos" was 57% of them, and test folds held 416 to 203 videos. Each
   fold also reports `mae_log_newest` (each test video once, its newest snapshot), the error
   to read for drift: the all-snapshot one moves with how often each fold's videos were
-  refreshed.
+  refreshed. Re-measured on the README data: blend 0.556 ± 0.040 over 4 folds (was 0.543 ±
+  0.041 with the row-based folds), still ahead of the network alone in every fold.
 - The monitor's 1.25x alarm was measured and kept: a healthy model trips it 5% of the time
   at the 30-video minimum (whether new videos come one by one or channel by channel), under
   1% from 60 videos.
