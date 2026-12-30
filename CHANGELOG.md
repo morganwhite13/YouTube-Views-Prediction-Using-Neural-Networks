@@ -527,6 +527,9 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
     meant millions of predictions and never finished).
 - The channel grid after a partial refresh ages each upload at its own snapshot, and a
   timezone-less `now` no longer crashes `live_uploads` (both from round 87's change).
+- Settings: relative `YTVIEWS_DATA_DIR` / `YTVIEWS_MODEL_DIR` paths in `.env` are relative
+  to the `.env` file, so running from a subfolder (a notebook) finds the project's database
+  and models instead of creating empty ones there; `~` means the home folder.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
