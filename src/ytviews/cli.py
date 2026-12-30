@@ -1210,12 +1210,20 @@ def outliers(
                 f"{r.title[:60]}"
             )
 
+    # each video in one list only: a channel with fewer than 2 x top videos would otherwise
+    # show its misses under "beat" and its wins under "below"
     typer.echo("Beat expectations the most:")
-    show(table.head(top))
+    show(table[table["factor"] > 1].head(top))
     typer.echo("\nFell furthest below expectations:")
-    show(table.tail(top).iloc[::-1])
-    if p.meta.get("trained_on") == "all data":
-        typer.echo("\n(The model was trained on these videos, so expectations are in-sample.)")
+    show(table[table["factor"] < 1].tail(top).iloc[::-1])
+    from .competitors import _seen_in_training
+
+    latest = df.sort_values("fetched_at").drop_duplicates("video_id", keep="last")
+    channels = [channel_id] if channel_id else list(latest["channel_id"].unique())
+    if len(table) and _seen_in_training(p, latest, df, channels):
+        surely = p.meta.get("trained_on") == "all data"
+        typer.echo(f"\n(The model {'was' if surely else 'may have been'} trained on these "
+                   "videos, so expectations are in-sample.)")  # fmt: skip
 
 
 @app.command()

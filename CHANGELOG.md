@@ -534,6 +534,10 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   are aged at their own snapshot too; the channel report says the model "may have been"
   trained on the videos unless it was refit on all data; `doctor` also reports a database
   that fails while being read (not only while opening).
+- `outliers` lists each video once (a channel with few videos showed its misses under "beat
+  expectations" too), and its in-sample note works like the channel report's: "may have
+  been trained on these videos" for a model without a refit, none for videos collected
+  after the model was made.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
