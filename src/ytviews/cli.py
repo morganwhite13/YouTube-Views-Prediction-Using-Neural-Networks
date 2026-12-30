@@ -663,7 +663,7 @@ def suggest(
 
 def _stored_video(db: Path, video_id: str):
     """(VideoInput, views, hours) from a stored video's latest snapshot."""
-    from .channel_report import _video_from_row
+    from .channel_report import _video_from_row, channel_at_publish
 
     df = _load_training_frame(db)
     rows = df[df["video_id"] == video_id].sort_values("fetched_at")
@@ -673,7 +673,7 @@ def _stored_video(db: Path, video_id: str):
     channel = df[df["channel_id"] == row["channel_id"]]
     earlier = channel[channel["published_at"] < row["published_at"]]  # every snapshot
     hours = (row["fetched_at"] - row["published_at"]).total_seconds() / 3600
-    return _video_from_row(row, earlier), float(row["views"]), hours
+    return _video_from_row(row, earlier, channel_at_publish(channel)), float(row["views"]), hours
 
 
 @app.command()

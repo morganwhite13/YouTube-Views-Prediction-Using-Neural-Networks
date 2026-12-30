@@ -605,6 +605,10 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
     than scored as a planned upload.
   - The caveats a prediction carries (inputs outside the training data, recent views without
     ages) now come with the forecast too, in the CLI and the API's `notes`.
+- The weekly digest, the channel report's live uploads and `track --video-id` score a stored
+  upload with the channel figures training gives it: the video count and average views at
+  publish, from training's own code. Before, the channel's total views were left out (the
+  average read as unknown) and the count was the one at the latest fetch.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

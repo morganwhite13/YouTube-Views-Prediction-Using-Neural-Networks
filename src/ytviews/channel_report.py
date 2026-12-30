@@ -14,7 +14,7 @@ import pandas as pd
 
 from .analysis import outliers, title_terms
 from .categories import CATEGORY_NAMES
-from .features import MIN_AGE_DAYS
+from .features import MIN_AGE_DAYS, add_channel_history
 from .predictor import Predictor, VideoInput
 from .report_html import CSS, FONTS, _fmt_views, _sup
 
@@ -106,15 +106,38 @@ def _heatmap(grid: pd.DataFrame) -> str:
     return f'<div class="scroll"><div class="heat">{"".join(cells)}</div></div>'
 
 
-def _video_from_row(row: pd.Series, earlier: pd.DataFrame) -> VideoInput:
+def channel_at_publish(rows: pd.DataFrame) -> pd.DataFrame:
+    """Each stored video's channel figures as training has them, by ``video_id``.
+
+    ``rows``: the channel's stored rows, every snapshot. The count and average views at
+    publish come from :func:`features.add_channel_history` itself (the video's own views at
+    the time of the totals, the uploads after it, totals too late to trust), not a copy of
+    it. Empty if the rows hold no channel totals.
+    """
+    cols = ["channel_video_count", "channel_avg_views"]
+    if rows.empty or not {"channel_views", "channel_video_count"} <= set(rows.columns):
+        return pd.DataFrame(columns=cols)
+    out = add_channel_history(rows)
+    return out.sort_values("fetched_at").drop_duplicates("video_id", keep="last").set_index(
+        "video_id")[cols]  # fmt: skip
+
+
+def _video_from_row(
+    row: pd.Series, earlier: pd.DataFrame, at_publish: pd.DataFrame | None = None
+) -> VideoInput:
     """A ``VideoInput`` for a stored video, with the channel's *earlier* uploads as context.
 
     ``earlier`` may hold several snapshots per upload: each is counted as it was when this
     video went up (its last snapshot by then, else its first), as training does
-    (``features._history_as_of_publish``), not with views gained since.
+    (``features._history_as_of_publish``), not with views gained since. ``at_publish``
+    (:func:`channel_at_publish`) gives the channel's count and average views at publish, as
+    in training; without it the row's own count is used and the average is unknown.
     """
     tags = row.get("tags")
     thumb = row.get("thumbnail_path")
+    count, avg = row.get("channel_video_count"), np.nan
+    if at_publish is not None and row.get("video_id") in at_publish.index:
+        count, avg = at_publish.loc[row["video_id"], ["channel_video_count", "channel_avg_views"]]
     snaps = earlier.sort_values("fetched_at")
     by_then = snaps[snaps["fetched_at"] <= row["published_at"]]
     asof = pd.concat([by_then.drop_duplicates("video_id", keep="last"),
@@ -130,9 +153,9 @@ def _video_from_row(row: pd.Series, earlier: pd.DataFrame) -> VideoInput:
         duration_s=None if pd.isna(row.get("duration_s")) else float(row["duration_s"]),
         published_at=row["published_at"].to_pydatetime(),
         subscribers=None if pd.isna(row.get("subscribers")) else float(row["subscribers"]),
-        channel_video_count=None
-        if pd.isna(row.get("channel_video_count"))
-        else float(row["channel_video_count"]),
+        channel_video_count=None if pd.isna(count) else float(count),
+        # to_row divides this by the count (the video's own row): training's average back
+        channel_total_views=None if pd.isna(avg) or pd.isna(count) else float(avg * count),
         recent_video_views=recent["views"].astype(float).tolist(),
         recent_video_age_days=ages.tolist(),
         history_as_of_publish=True,
@@ -250,6 +273,7 @@ def live_uploads(
         cutoff = pd.Timestamp(now)
         cutoff = cutoff if cutoff.tzinfo else cutoff.tz_localize("UTC")  # naive is UTC
     age = (latest["fetched_at"] - latest["published_at"]).dt.total_seconds() / 86400
+    at_publish = channel_at_publish(videos)  # the channel's figures as training has them
     rows = []
     for (_, row), a in zip(latest.iterrows(), age, strict=True):
         # under an hour: too early to compare with the model (its ages start there)
@@ -260,7 +284,8 @@ def live_uploads(
         ):
             continue
         earlier = videos[videos["published_at"] < row["published_at"]]  # every snapshot
-        nc = predictor.track(_video_from_row(row, earlier), float(row["views"]), float(a),
+        video = _video_from_row(row, earlier, at_publish)
+        nc = predictor.track(video, float(row["views"]), float(a),
                              days=(horizon_days,))  # fmt: skip
         f = nc.forecast.iloc[-1]
         rows.append([row["title"], a, float(row["views"]), nc.expected_views, nc.vs_expected,
