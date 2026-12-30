@@ -398,7 +398,10 @@ The blend's mix is chosen in each fold as training chooses it: 40%, 40%, 60% and
 Counting each test video once, by its newest snapshot, gives nearly the same means: blend
 0.554, neural net 0.568.)*
 
-The blend wins in every fold. The learned models are weakest in the earliest folds, where they
+The blend wins in every fold. The tuning chose its settings on some of these videos, so the
+same backtest was run with the untuned defaults: blend 0.559, neural net 0.569, LightGBM 0.607
+(the network alone then edges the blend in one fold, 0.578 to 0.580). Tuning barely moves
+these figures, so the comparison is not an artefact of it. The learned models are weakest in the earliest folds, where they
 have the least training data, and best in the latest; the channel heuristic changes less.
 
 ![Report](https://raw.githubusercontent.com/morganwhite13/YouTube-Views-Prediction-Using-Neural-Networks/main/docs/images/report.png)

@@ -42,6 +42,18 @@ def sample_config(base: TrainConfig, rng: np.random.Generator) -> TrainConfig:
     return replace(base, **{k: f(rng) for k, f in SEARCH_SPACE.items()})
 
 
+# Reviewed and measured (round 107), not changed:
+# - The backtest's folds test on videos this tuning scored on. On the README data the
+#   backtest with untuned defaults gave blend 0.559 / network 0.569 against 0.556 / 0.569
+#   tuned: the selection hardly flatters it.
+# - Trials are scored on the same inner split `_choose_blend_weight` calibrates the blend's
+#   range on, which could make that range too narrow; the README model's range covers 88%
+#   of test videos against an 80% target, so it doesn't show there.
+# - Trials score the network alone, but `augmented_weight` also weights the blend's
+#   LightGBM; scoring the full blend per trial would cost a LightGBM fit and a weight search
+#   each time.
+
+
 def tune(
     df: pd.DataFrame,
     *,

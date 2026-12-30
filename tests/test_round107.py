@@ -46,4 +46,4 @@ def test_update_warns_when_its_retrain_reshuffles_a_tuned_split(trained, synthet
                             "--no-fetch", "--no-enrich", "--retrain", "always",
                             "--reports", str(tmp_path / "rep")])  # fmt: skip
     assert r.exit_code == 0, r.output
-    assert "tuned with videos=3" in r.output  # was silent
+    assert "videos=3 (now" in r.output and "retrain may test on rows" in r.output  # was silent

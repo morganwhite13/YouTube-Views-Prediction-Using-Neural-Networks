@@ -641,6 +641,10 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   record. `train` and `update` warn when a channel or random split would now draw a
   different partition (more data reshuffles it, so rows the tuning scored on can land in the
   test set). A time split's test set stays the newest videos, so growth isn't flagged there.
+- The README backtest was re-run with untuned defaults, since the tuning chose its settings on
+  some of the backtest's test videos: blend 0.559 and network 0.569 (0.556 / 0.569 tuned), so
+  tuning hardly flatters it. Two other review points are recorded in `tune.py` with what was
+  measured.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
