@@ -637,6 +637,10 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - R² is undefined (NaN), not `1 - SSE`, for a constant target; Spearman no longer needs
   scipy 1.10 (it comes unpinned through scikit-learn, so an older one crashed at the end of a
   training run). The factor metrics are documented as ratios of count + 1.
+- A tuned config records how many videos it was tuned on, and the saved model keeps that
+  record. `train` and `update` warn when a channel or random split would now draw a
+  different partition (more data reshuffles it, so rows the tuning scored on can land in the
+  test set). A time split's test set stays the newest videos, so growth isn't flagged there.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

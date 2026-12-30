@@ -20,6 +20,8 @@ def test_tune_records_the_split_seed_target_and_snapshots(synthetic_db, tmp_path
                                  "--out", str(out)])  # fmt: skip
     assert r.exit_code == 0, r.output
     tuned = json.loads(out.read_text())["tuned_with"]
+    videos = tuned.pop("videos")  # round 107: the data it was tuned on
+    assert videos > 0
     assert tuned == {"split": "channel", "test_size": 0.2, "split_seed": TrainConfig().seed,
                      "target": "views", "all_snapshots": True}  # fmt: skip
 

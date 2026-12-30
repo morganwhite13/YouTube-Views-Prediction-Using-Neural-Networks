@@ -195,8 +195,12 @@ def run_experiment(
     context_dropout: float = 0.3,
     target: str = "views",
     log: Callable[[str], None] = print,
+    tuned_with: dict | None = None,
 ) -> dict[str, Any]:
     """Train and evaluate; save the final model and a report into ``out_dir``.
+
+    ``tuned_with``: how the config was tuned (see ``tune.save_config``), kept in meta.json so
+    a later retrain (``ytviews update``) can check it against the data it retrains on.
 
     ``target`` is what to predict: ``views`` (default), ``likes`` or ``comments``. Views always
     stay an input-side signal through the channel's history; likes and comments are never
@@ -338,6 +342,7 @@ def run_experiment(
         "context_dropout": context_dropout,
         "blend_weight": weight,
         "train_config": config.to_dict(),
+        **({"tuned_with": tuned_with} if tuned_with else {}),
         # what the saved model was trained on: without a refit that is the train split only
         "dataset": dataset_summary(df if refit else train),
         "metrics": results,

@@ -112,6 +112,22 @@ def save_config(cfg: TrainConfig, path: str | Path, **tuned_with: Any) -> None:
     Path(path).write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
+def tuned_mismatch(tuned: dict, now: dict) -> str | None:
+    """What differs between how a config was tuned (``tuned_with``) and a training run now,
+    as "key=then (now x)", or None. Only keys both record are compared.
+
+    With a channel or random split, more data (``videos``) reshuffles the whole partition, so
+    rows the tuning scored on can land in the test set; a time split's test set stays the
+    newest videos, which tuning never trained on, so its video count isn't compared.
+    """
+    now = dict(now)
+    if now.get("split") == "time":
+        now.pop("split_seed", None)
+        now.pop("videos", None)
+    differ = {k: (tuned[k], v) for k, v in now.items() if k in tuned and tuned[k] != v}
+    return ", ".join(f"{k}={a} (now {b})" for k, (a, b) in differ.items()) or None
+
+
 def load_config(path: str | Path) -> TrainConfig:
     return config_from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
 

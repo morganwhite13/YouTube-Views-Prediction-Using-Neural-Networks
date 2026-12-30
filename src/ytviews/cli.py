@@ -389,15 +389,17 @@ def train(
     # flags given on the command line win over the config file; unset ones keep its values
     overrides = {"ensemble": ensemble, "epochs": epochs, "hidden": hidden, "seed": seed}
     cfg = dataclasses.replace(cfg, **{k: v for k, v in overrides.items() if v is not None})
+    tuned: dict = {}
     if config is not None:
+        from .tune import tuned_mismatch
+
         tuned = json.loads(config.read_text(encoding="utf-8")).get("tuned_with", {})
+        # the seed draws a channel / random split (time ignores it); so does the data
         now = {"split": split, "test_size": test_size, "target": target,
-               "all_snapshots": all_snapshots}  # fmt: skip
-        if split != "time":  # the seed draws the channel / random split (time ignores it)
-            now["split_seed"] = cfg.seed
-        differ = {k: (tuned[k], v) for k, v in now.items() if k in tuned and tuned[k] != v}
-        if differ:
-            said = ", ".join(f"{k}={a} (now {b})" for k, (a, b) in differ.items())
+               "all_snapshots": all_snapshots, "split_seed": cfg.seed,
+               "videos": int(df["video_id"].nunique())}  # fmt: skip
+        said = tuned_mismatch(tuned, now)
+        if said:
             typer.secho(
                 f"Warning: {config} was tuned with {said}; this training may test on rows the "
                 "tuning was scored on.",
@@ -415,6 +417,7 @@ def train(
         refit=refit,
         target=target,
         log=typer.echo,
+        tuned_with=tuned or None,
     )
     typer.echo("")
     typer.echo((out / "report.md").read_text(encoding="utf-8"))
@@ -1714,7 +1717,8 @@ def tune(
     )  # fmt: skip
     # everything that decides which rows the tuning scored on, so `train` can warn on a mismatch
     save_config(best, out, split=split, test_size=test_size, split_seed=best.seed,
-                target="views", all_snapshots=True)  # fmt: skip
+                target="views", all_snapshots=True,
+                videos=int(df["video_id"].nunique()))  # fmt: skip
     table.to_csv(out.with_suffix(".trials.csv"), index=False)
     typer.echo(table.head(5).to_string(index=False, float_format=lambda v: f"{v:.4g}"))
     typer.echo(f"\nBest config written to {out}; use it with `ytviews train --config {out}`")
@@ -1961,9 +1965,18 @@ def update(
 
         cfg = TrainConfig()
         if old.get("train_config"):
-            from .tune import config_from_dict
+            from .tune import config_from_dict, tuned_mismatch
 
             cfg = config_from_dict(old["train_config"])
+            said = tuned_mismatch(old.get("tuned_with") or {}, {
+                "split": old.get("split", "time"), "test_size": old.get("test_size", 0.2),
+                "target": old.get("target", "views"), "all_snapshots": True,
+                "split_seed": cfg.seed, "videos": int(df_all["video_id"].nunique()),
+            })  # fmt: skip
+            if said:
+                typer.secho(f"Warning: the model's settings were tuned with {said}; this "
+                            "retrain may test on rows the tuning was scored on. Re-run "
+                            "`ytviews tune` to fix.", fg="yellow")  # fmt: skip
         # With a model to replace, train next to it and swap it in whole (and, for a working
         # model, only if the new one isn't worse): a crash never leaves a mix of old and new files.
         gated = (existing is not None and not outdated and existing.target == "views"
@@ -1985,6 +1998,7 @@ def update(
                 "image_encoder", old.get("image_encoder", "auto")
             ),
             config=cfg, target=old.get("target", "views"), log=typer.echo,
+            tuned_with=old.get("tuned_with"),
         )  # fmt: skip
         if gated:
             from .compare import gate_candidate, should_promote
