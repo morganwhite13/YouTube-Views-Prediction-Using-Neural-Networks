@@ -530,6 +530,10 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - Settings: relative `YTVIEWS_DATA_DIR` / `YTVIEWS_MODEL_DIR` paths in `.env` are relative
   to the `.env` file, so running from a subfolder (a notebook) finds the project's database
   and models instead of creating empty ones there; `~` means the home folder.
+- Fixes to this release's own changes: uploads refreshed after the channel's newest one
+  are aged at their own snapshot too; the channel report says the model "may have been"
+  trained on the videos unless it was refit on all data; `doctor` also reports a database
+  that fails while being read (not only while opening).
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

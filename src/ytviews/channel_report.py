@@ -201,7 +201,7 @@ def next_video(latest: pd.DataFrame, now: datetime | None = None) -> VideoInput:
         # ones weeks behind): age them then, never below the newest upload's age, which sets
         # the gap since the last upload
         own = (recent["fetched_at"] - recent["published_at"]).dt.total_seconds() / 86400
-        ages = own.where(own.notna() & (recent["fetched_at"] < at), ages).clip(lower=ages.iloc[-1])
+        ages = own.where(own.notna(), ages).clip(lower=ages.iloc[-1])
     ages = ages.tolist()
     count = newest_channel_value(latest, "channel_video_count")
     total = newest_channel_value(latest, "channel_views")
@@ -383,14 +383,18 @@ def channel_report_html(
     beat = int((table["verdict"] == "beat expectations").sum())
     below = int((table["verdict"] == "below expectations").sum())
     in_sample = _trained_on_channel(predictor, latest, videos)
+    # certain only after a refit on all data; a train-split model may have held these out
+    surely = in_sample and predictor.meta.get("trained_on") == "all data"
 
     best_pills = "".join(
         f'<span class="pill">{r.weekday} {r.hour:02d}:00 · ~{_fmt_views(r.median)}</span>'
         for r in best.itertuples()
     )
     caveat = (
-        '<p class="note">The model was trained on these videos, so "expected" is in-sample and '
-        "somewhat flattering. Treat small differences as noise.</p>"
+        '<p class="note">The model '
+        + ("was" if surely else "may have been")
+        + ' trained on these videos, so "expected" is in-sample and somewhat flattering. Treat '
+        "small differences as noise.</p>"
         if in_sample
         else ""
     )

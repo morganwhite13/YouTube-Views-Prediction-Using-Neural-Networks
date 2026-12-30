@@ -1312,6 +1312,8 @@ def doctor(
     if db.exists():
         import sqlite3
 
+        import pandas as pd
+
         from .images import thumbnail_dir_for
         from .nowcast import snapshot_pairs
         from .store import VideoStore
@@ -1320,7 +1322,7 @@ def doctor(
             with VideoStore(db) as store:
                 counts = store.counts()
                 pairs = len(snapshot_pairs(store.load_dataset(all_snapshots=True))[0])
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, pd.errors.DatabaseError) as exc:  # pandas wraps read_sql's
             line(False, f"database {db} can't be read ({exc}): is it a ytviews database?")
             counts = None
     if counts is not None:
