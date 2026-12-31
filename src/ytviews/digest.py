@@ -69,6 +69,7 @@ def subscriber_change(
     return now, now - float(before["subscribers_at_fetch"].iloc[-1])
 
 
+SAME_RUN = timedelta(hours=1)  # a channel's stats are fetched soon after its videos
 CHANNEL_STAT_COLUMNS = ("subscribers_at_fetch", "channel_views", "channel_video_count")
 
 
@@ -158,7 +159,16 @@ def weekly_digest(
     rows = df[df["channel_id"] == channel_id]
     if rows.empty:
         raise ValueError(f"no stored videos for channel {channel_id}")
-    end = pd.Timestamp(end) if end is not None else rows["fetched_at"].max()
+    if end is None:
+        # the newest snapshot; a channel snapshot from the same collection run (seconds or
+        # minutes after its videos) belongs to it, not to after the period
+        end = rows["fetched_at"].max()
+        if "channel_fetched_at" in rows:
+            same_run = rows["channel_fetched_at"][
+                rows["channel_fetched_at"].between(end, end + SAME_RUN)
+            ]
+            end = same_run.max() if not same_run.empty else end
+    end = pd.Timestamp(end)
     end = end if end.tzinfo else end.tz_localize("UTC")
     start = end - timedelta(days=days)
     later_sizes = "channel_fetched_at" in rows and bool((rows["channel_fetched_at"] > end).any())

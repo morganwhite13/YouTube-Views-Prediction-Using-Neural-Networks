@@ -684,6 +684,12 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - `calendar` with no day far enough after the last upload says so, instead of a KeyError.
 - A plan reads a draft's naive publish time as local to the plan's time zone, as the other
   planners do, and its publish-time grid starts from the same moment as its predictions.
+- The competitor table says when each channel was last measured, how many days since its
+  last upload (a pace says nothing about a channel that has gone quiet) and how old its
+  videos were when their views were counted, since raw counts from channels collected at
+  different times aren't side by side ("vs model" already allows for age).
+- The digest keeps a channel snapshot taken in the same collection run as its videos (up to
+  an hour after them); it was dropped as "after the period", blanking the subscriber line.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

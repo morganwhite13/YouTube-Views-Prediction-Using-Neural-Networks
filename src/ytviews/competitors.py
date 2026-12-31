@@ -70,10 +70,22 @@ def _channel_metrics(
     bright, sat = (
         _thumbnail_stats(recent["thumbnail_path"]) if "thumbnail_path" in recent else (np.nan,) * 2
     )
+    # when this channel was last measured: channels collected at different times aren't
+    # side by side, and a pace says nothing about a channel that has since gone quiet
+    measured = rows["fetched_at"].max()
+    if "channel_fetched_at" in rows and rows["channel_fetched_at"].notna().any():
+        measured = max(measured, rows["channel_fetched_at"].max())
     return {
+        "measured on": f"{measured:%Y-%m-%d}",
         "subscribers": subs,
         "uploads per week": (len(recent) - 1) / span_weeks if span_weeks > 0 else np.nan,
+        "days since last upload": (measured - published.iloc[-1]).total_seconds() / 86400,
         "median views": recent["views"].median(),
+        # views grow with age: a channel fetched when its uploads were a day old has fewer;
+        # "vs model" allows for the age, this says how far the raw counts are comparable
+        "views measured at (days old)": float(
+            ((recent["fetched_at"] - recent["published_at"]).dt.total_seconds() / 86400).median()
+        ),
         "views per subscriber": recent["views"].median() / subs if subs and subs > 0 else np.nan,
         "vs model (median)": float(np.exp(np.log(vs_model["factor"]).median())),
         "beat the model's range": float((vs_model["verdict"] == "beat expectations").mean()),
