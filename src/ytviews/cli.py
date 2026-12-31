@@ -5,10 +5,11 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import math
 import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import numpy as np
 import typer
@@ -472,6 +473,31 @@ def _check_images(paths) -> None:
             raise typer.BadParameter(f"{path} is not a readable image")
 
 
+def _check_count(name: str, value: float | None, *, positive: bool = False) -> None:
+    """A finite, non-negative number (positive: above 0), or a clear error rather than a
+    traceback or a NaN prediction (``--days inf``, ``--duration -1``)."""
+    if value is None:
+        return
+    if not math.isfinite(value) or value < 0 or (positive and value <= 0):
+        need = "a positive" if positive else "a non-negative"
+        raise typer.BadParameter(f"{name} must be {need} number, not {value:g}")
+
+
+def _json(out: Any) -> str:
+    """Strict JSON: NaN and infinities as null (jq and JSON.parse reject bare NaN)."""
+
+    def clean(x: Any) -> Any:
+        if isinstance(x, dict):
+            return {k: clean(v) for k, v in x.items()}
+        if isinstance(x, list | tuple):
+            return [clean(v) for v in x]
+        if isinstance(x, float) and not math.isfinite(x):
+            return None
+        return x
+
+    return json.dumps(clean(out), indent=2, allow_nan=False, default=str)
+
+
 def _video_input(
     title: str,
     *,
@@ -487,12 +513,19 @@ def _video_input(
 ):
     from .predictor import VideoInput
 
+    _check_count("--subscribers", subscribers)
+    _check_count("--duration", duration)
+    _check_count("--days", days, positive=True)
+    if days > 36_500:  # a century: further out than any date can be added to
+        raise typer.BadParameter("--days must be at most 36500")
     ctx = _channel_context(channel_id) if channel_id else {}
     if subscribers is not None:
         ctx["subscribers"] = subscribers
     if recent_views:
         try:
             ctx["recent_video_views"] = [float(x) for x in recent_views.split(",") if x.strip()]
+            for x in ctx["recent_video_views"]:
+                _check_count("--recent-views", x)
         except ValueError:
             raise typer.BadParameter(
                 "--recent-views must be comma-separated numbers, e.g. 1200,3400"
@@ -558,7 +591,7 @@ def predict(
     traj = p.trajectory(video)
     if as_json:
         out = {"prediction": pred.as_dict(), "trajectory": traj.to_dict(orient="records")}
-        typer.echo(json.dumps(out, indent=2))
+        typer.echo(_json(out))
         return
     typer.echo(f'"{title}" after {days:g} days:')
     typer.secho(f"  ~{_fmt(pred.median)} {p.target}", bold=True)
@@ -623,7 +656,10 @@ def explain(
     ex = p.explain(video)
     typer.echo(f"An average video after {days:g} days: ~{_fmt(ex.baseline_views)} {p.target}")
     for r in ex.effects.itertuples():
-        bar = ("+" if r.log_effect > 0 else "-") * min(20, max(1, round(abs(r.log_effect) * 8)))
+        if not math.isfinite(r.log_effect):
+            continue  # no bar for an effect that couldn't be computed
+        sign = "+" if r.log_effect > 0 else "-" if r.log_effect < 0 else "="  # 0: neither
+        bar = sign * min(20, max(1, round(abs(r.log_effect) * 8)))
         typer.echo(f"  {r.group:<18} x{r.factor:<6.2f} {bar}")
     typer.secho(f"This video: ~{_fmt(ex.predicted_views)} {p.target}", bold=True)
 
@@ -716,10 +752,14 @@ def track(
             duration=duration, channel_id=channel_id, recent_views=recent_views,
             thumbnail=thumbnail,
         )  # fmt: skip
-        if hours > 0:  # it went live that long ago, not now (publish hour, count, history)
+        if (
+            math.isfinite(hours) and hours > 0
+        ):  # it went live that long ago, not now (publish hour, count, history)
             video.published_at = datetime.now(timezone.utc) - timedelta(hours=hours)
     if hours <= 0:
         raise typer.BadParameter("the video must have been published before it was fetched")
+    _check_count("--hours", hours, positive=True)
+    _check_count("--views", views)
     try:
         nc = p.track(video, views, hours / 24)
     except ValueError as exc:  # under an hour old, or published after it was counted

@@ -115,7 +115,7 @@ def explain(
     effects = pd.DataFrame({"group": names, "log_effect": phi, "factor": np.exp(phi)})
     effects = effects.reindex(effects["log_effect"].abs().sort_values(ascending=False).index)
     return Explanation(
-        baseline_views=float(np.expm1(value[0])),
-        predicted_views=float(np.expm1(value[-1])),
+        baseline_views=max(float(np.expm1(value[0])), 0.0),
+        predicted_views=max(float(np.expm1(value[-1])), 0.0),
         effects=effects.reset_index(drop=True),
     )

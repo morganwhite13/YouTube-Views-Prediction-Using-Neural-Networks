@@ -708,6 +708,15 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   stopping a training run; a failed read is tried again instead of being remembered for the
   rest of the process; a download that isn't an image (an empty body, a proxy's page) isn't
   saved, so the next run fetches it again.
+- `predict`, `explain` and `track` refuse non-finite or negative numbers (`--days inf`,
+  `--duration -1`, `--hours nan`, `--views -5`, an `inf` in `--recent-views`) with a usage
+  message, instead of a traceback or a NaN forecast; `predict --json` is strict JSON (NaN
+  as null), and `explain` draws no bar for an effect it couldn't compute and `=` for none.
+- An explanation's average video and prediction are never a negative count ("-0 likes").
+- The app pins one "now" per hour in its cache key, so cached results don't outlive the
+  hour they were for and every tab is for the same publish time; it shows the forecast's
+  notes; it shows a dash instead of "nan%", "infx" or "infB"; an effect of 0 is "no
+  effect"; and the subscribers field says 0 means "not given" (a typical channel).
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

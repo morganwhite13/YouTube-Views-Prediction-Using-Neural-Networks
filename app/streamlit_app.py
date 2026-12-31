@@ -6,6 +6,7 @@ import math
 import os
 import re
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -26,6 +27,9 @@ st.set_page_config(page_title="ytviews - YouTube view predictor", page_icon="�
 
 
 def fmt(n: float) -> str:
+    if n is None or not math.isfinite(n):
+        return "—"  # not "nan" or "infB"
+    n = max(n, 0.0)  # a count is never negative ("-0 likes")
     for unit, div in (("B", 1e9), ("M", 1e6), ("K", 1e3)):
         if n >= div:
             return f"{n / div:.1f}{unit}"
@@ -151,7 +155,10 @@ with st.sidebar:
         st.metric("Within 2x of actual", f"{ours['within_2x']:.0%}")
 
     st.header("Your channel")
-    subscribers = st.number_input("Subscribers", min_value=0, step=1_000, key="subscribers")
+    subscribers = st.number_input(
+        "Subscribers", min_value=0, step=1_000, key="subscribers",
+        help="0 means not given: the model assumes a typical channel. A brand-new channel: 1.",
+    )  # fmt: skip
     recent_raw = st.text_area(
         "Views of your recent uploads (optional, one per line or comma-separated)",
         help="The single most useful input: how your last ~10 videos did.",
@@ -242,7 +249,12 @@ base = VideoInput(
     category_id=category,
     duration_s=minutes * 60 if minutes else None,
     age_days=float(days),
-    subscribers=float(subscribers),  # 0 is a brand-new channel, not "unknown"
+    # kept as typed (a plan records it); the model reads 0 as "not given" and assumes a
+    # typical channel, which the field's help says
+    subscribers=float(subscribers),
+    # one "now" per hour, in the cache key: cached results don't outlive the hour they're
+    # for, and every tab's numbers are for the same publish time
+    as_of=datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0),
     channel_video_count=float(video_count) or None,
     recent_video_views=recent,
     thumbnail_path=str(thumb_path) if thumb_path else None,
@@ -390,7 +402,9 @@ with predict_tab:
     )
     effects = ex.effects.assign(
         effect=lambda d: d["factor"].map(lambda f: f"×{f:.2f}"),
-        direction=lambda d: d["log_effect"].map(lambda v: "raises" if v > 0 else "lowers"),
+        direction=lambda d: d["log_effect"].map(
+            lambda v: "raises" if v > 0 else "lowers" if v < 0 else "no effect"
+        ),  # fmt: skip
     )
     st.bar_chart(effects, x="group", y="log_effect", horizontal=True, sort="-log_effect")
     st.dataframe(effects[["group", "effect", "direction"]], hide_index=True, width="stretch")
@@ -418,6 +432,8 @@ with predict_tab:
                     "This model has no repeat snapshots to calibrate against, so the forecast "
                     "assumes the current pace holds."
                 )
+            for note in nc.notes:  # out-of-range inputs, history that includes this video
+                st.warning(note)
             st.line_chart(
                 nc.forecast.set_index("days")[["low", "median", "high"]],
                 y_label="cumulative views",
@@ -443,7 +459,7 @@ with compare_tab:
                 median=ranked["median"].map(fmt),
                 low=ranked["low"].map(fmt),
                 high=ranked["high"].map(fmt),
-                vs_best=ranked["vs_best"].map("{:.0%}".format),
+                vs_best=ranked["vs_best"].map(lambda v: f"{v:.0%}" if math.isfinite(v) else "—"),
             ),
             hide_index=True,
             width="stretch",
@@ -522,11 +538,13 @@ with time_tab:
 
     zone = st.selectbox("Your timezone", ZONES, index=1)
     grid = run(model_key, "publish_times", _key(base), zone)
-    best = grid.loc[grid["median"].idxmax()]
+    best = grid.loc[grid["median"].fillna(-1).idxmax()]
+    lo, hi = grid["median"].min(), grid["median"].max()
+    spread = f"{hi / lo:.2f}x" if lo > 0 and math.isfinite(hi / lo) else "—"
     st.write(
         f"Best slot: **{best['weekday']} {int(best['hour']):02d}:00** "
         f"(~{fmt(best['median'])} {predictor.target} after {days} days). Best vs worst slot: "
-        f"{grid['median'].max() / grid['median'].min():.2f}x; small differences are noise."
+        f"{spread}; small differences are noise."
     )
     order = list(dict.fromkeys(grid["weekday"]))
     st.altair_chart(
