@@ -986,6 +986,18 @@ def plan(
         typer.echo(f"\nWrote {html_out}")
 
 
+def _retrain_text_encoder(old: dict, existing: Any) -> str:
+    """The text encoder a retrain asks for. "auto" stays "auto": a model that fell back to
+    TF-IDF once (sentence-transformers unreachable on its first run) tries again rather than
+    being pinned to TF-IDF. An explicit choice is the loaded encoder's own kind (meta.json of
+    models saved before said "sbert" for the multilingual one)."""
+    if old.get("requested", {}).get("text_encoder") == "auto":
+        return "auto"
+    if existing is not None:
+        return existing.features.encoder_kind
+    return old.get("text_encoder", "auto")
+
+
 @app.command("schedule")
 def schedule_cmd(
     csv: Annotated[
@@ -2028,12 +2040,7 @@ def update(
         meta = run_experiment(
             df_all, target_dir, split=old.get("split", "time"),
             test_size=old.get("test_size", 0.2),
-            # the loaded encoder knows what it is (meta.json of models saved before said
-            # "sbert" for the multilingual one)
-            text_encoder=(
-                existing.features.encoder_kind if existing is not None
-                else old.get("text_encoder", "auto")
-            ),  # fmt: skip
+            text_encoder=_retrain_text_encoder(old, existing),
             image_encoder=old.get("requested", {}).get(
                 "image_encoder", old.get("image_encoder", "auto")
             ),

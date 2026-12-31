@@ -725,6 +725,12 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - `published_at` in the API is documented as read in UTC when given without an offset.
 - On Windows, which has no system time zone database, `tzdata` is installed, so time zones
   (even UTC) work.
+- Thumbnail text (OCR): a decoder error makes an image unreadable rather than stopping a
+  training run; each file is read once per batch (an API request on an OCR model ran OCR
+  168 times on one thumbnail for its publish-time grid, about 80 s); and a failure inside an
+  API request isn't remembered for the life of the server.
+- Retraining a model trained with `--text-encoder auto` asks for `auto` again: a model that
+  fell back to TF-IDF once (sentence-transformers unreachable) was pinned to TF-IDF.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

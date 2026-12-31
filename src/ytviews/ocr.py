@@ -26,7 +26,7 @@ from typing import Any
 
 import numpy as np
 
-from .cache import cache_dir, enabled, no_path
+from .cache import cache_dir, enabled, in_request, no_path
 
 log = logging.getLogger(__name__)
 
@@ -79,7 +79,10 @@ def read_thumbnail(path: str | Path) -> dict[str, Any] | None:
     except (OSError, TypeError, ValueError):
         return None
     digest = hashlib.sha1(data).hexdigest()
-    if digest in _FAILED_DIGESTS:
+    # a request keeps nothing between calls (cache.request): a failure under load would
+    # otherwise stick to that upload for the life of the server
+    remember = not in_request()
+    if remember and digest in _FAILED_DIGESTS:
         return FAILED
     cache = cache_dir() / "ocr" / CACHE_VERSION / f"{digest}.json" if enabled() else None
     if cache is not None:
@@ -94,7 +97,8 @@ def read_thumbnail(path: str | Path) -> dict[str, Any] | None:
     try:  # the bytes that were hashed: a file replaced since then can't be cached under them
         with Image.open(io.BytesIO(data)) as im:
             img = im.convert("RGB")
-    except (OSError, ValueError, Image.DecompressionBombError):  # as images._open: unreadable
+    except (OSError, ValueError, TypeError, SyntaxError, EOFError,
+            Image.DecompressionBombError):  # as images._open: unreadable  # fmt: skip
         return None
     if img.width > MAX_WIDTH:
         img = img.resize((MAX_WIDTH, max(1, round(img.height * MAX_WIDTH / img.width))))
@@ -110,7 +114,8 @@ def read_thumbnail(path: str | Path) -> dict[str, Any] | None:
             texts.append(str(text))
     except Exception as exc:  # noqa: BLE001 - one odd image mustn't stop a whole training run
         log.warning("OCR failed on %s (%s); treating it as unreadable", path, exc)
-        _FAILED_DIGESTS.add(digest)
+        if remember:
+            _FAILED_DIGESTS.add(digest)
         return FAILED
     result = {"text": " ".join(texts), "area": min(area / (img.width * img.height), 1.0)}
     if cache is not None:
@@ -131,8 +136,17 @@ def _ocr_features(paths: Sequence[Any], titles: Sequence[str]) -> tuple[np.ndarr
     """The features, and which rows OCR failed on (their text is unknown, not absent)."""
     out = np.zeros((len(paths), OCR_DIM), dtype=np.float32)
     failed = np.zeros(len(paths), dtype=bool)
+    # each file once: a publish-time grid is 168 rows of one thumbnail, and in an API request
+    # nothing is cached, so every row was another OCR pass (~0.5 s each)
+    reads: dict[str, Any] = {}
     for i, (path, title) in enumerate(zip(paths, titles, strict=True)):
-        read = read_thumbnail(path)  # None for a missing path (None, NaN, pd.NA) too
+        key = None if no_path(path) else str(path)
+        if key is None:
+            read = None  # a missing path (None, NaN, pd.NA)
+        elif key in reads:
+            read = reads[key]
+        else:
+            read = reads[key] = read_thumbnail(path)
         if read is FAILED:
             failed[i] = True
             continue
