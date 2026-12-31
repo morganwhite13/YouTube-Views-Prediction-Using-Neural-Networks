@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 import pandas as pd
 import pytest
 
@@ -49,7 +51,9 @@ def test_publish_times_and_thumbnail_compare(trained, synthetic_db, tmp_path):
 
     model, _ = trained
     p = Predictor.load(model)
-    video = VideoInput(title="I Survived 100 Days", subscribers=100_000, category_id="20")
+    # one fixed "now": predictions made a moment apart differ when they straddle a minute
+    video = VideoInput(title="I Survived 100 Days", subscribers=100_000, category_id="20",
+                       as_of=datetime.now(timezone.utc))  # fmt: skip
     grid = p.publish_times(video, "America/New_York")
     assert len(grid) == 168 and grid["hour"].between(0, 23).all()
     assert grid["weekday"].nunique() == 7 and grid["vs_best"].max() == 1.0
