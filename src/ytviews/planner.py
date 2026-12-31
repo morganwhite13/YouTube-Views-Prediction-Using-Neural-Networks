@@ -24,10 +24,11 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from .predictor import Prediction, Predictor, VideoInput
+from .predictor import Prediction, Predictor, VideoInput, _pinned
 from .report_html import CSS, FONTS, _fmt_views
 from .suggest import suggest_titles
 
+PAIR_TITLES = 5  # titles tried with every thumbnail
 OPTION_LEVER = {"title": "title", "thumbnail_path": "thumbnail", "published_at": "publish time"}
 LEVERS = {"title text": "title", "title style": "title", "thumbnail": "thumbnail",
           "publish time": "publish time"}  # fmt: skip
@@ -47,6 +48,9 @@ class Plan:
     target: str = "views"
     uplift_explanation: Any = None  # explain.Explanation of best relative to the draft
     skip_cost: dict[str, float] | None = None  # lever -> best / (best without that change)
+    # ``best`` with the gap since the last upload as it will be at its publish time (``best``
+    # keeps the draft's, so slots compare as slots): what a recorded plan is reviewed against
+    best_as_published: VideoInput | None = None
 
     def uplift_by_lever(self) -> pd.DataFrame:
         """How much of the uplift each change accounts for (exact Shapley, multiplicative)."""
@@ -93,24 +97,37 @@ class Plan:
             return d
 
         records = self.slots.assign(published_at=self.slots["published_at"].astype(str))
-        return {
-            "target": self.target,
-            "draft": video(self.draft),
-            "draft_prediction": self.draft_prediction.as_dict(),
-            "best": video(self.best),
-            "best_prediction": self.best_prediction.as_dict(),
-            "uplift": self.uplift,
-            "changes": self.changes(),
-            "uplift_by_lever": self.uplift_by_lever().to_dict(orient="records"),
-            "explanation": self.explanation.effects.to_dict(orient="records"),
-            "titles": self.titles.to_dict(orient="records"),
-            "thumbnails": None
-            if self.thumbnails is None
-            else self.thumbnails.to_dict(orient="records"),
-            "top_slots": records.sort_values("median", ascending=False)
-            .head(5)
-            .to_dict(orient="records"),
-        }
+        return _finite(
+            {
+                "target": self.target,
+                "draft": video(self.draft),
+                "draft_prediction": self.draft_prediction.as_dict(),
+                "best": video(self.best),
+                "best_prediction": self.best_prediction.as_dict(),
+                "uplift": self.uplift,
+                "changes": self.changes(),
+                "uplift_by_lever": self.uplift_by_lever().to_dict(orient="records"),
+                "explanation": self.explanation.effects.to_dict(orient="records"),
+                "titles": self.titles.to_dict(orient="records"),
+                "thumbnails": None
+                if self.thumbnails is None
+                else self.thumbnails.to_dict(orient="records"),
+                "top_slots": records.sort_values("median", ascending=False)
+                .head(5)
+                .to_dict(orient="records"),
+            }
+        )
+
+
+def _finite(x: Any) -> Any:
+    """NaN and infinities as None: strict JSON (the API, ``--json``) has no NaN."""
+    if isinstance(x, dict):
+        return {k: _finite(v) for k, v in x.items()}
+    if isinstance(x, list):
+        return [_finite(v) for v in x]
+    if isinstance(x, float | np.floating) and not np.isfinite(x):
+        return None
+    return x
 
 
 def make_plan(
@@ -125,7 +142,11 @@ def make_plan(
 ) -> Plan:
     # the draft's gap since the last upload, kept for every version: a different publish time
     # then changes only the hour and day, and the uplift credits it to "publish time"
-    video = video.with_fixed_gap()
+    # one "now" for every prediction below: an undated draft's versions would otherwise each
+    # be scored at their own moment, and a minute or hour boundary would rank them by timing
+    given_as_of = video.as_of
+    raw = _pinned(video)
+    video = raw.with_fixed_gap()
     draft_pred = predictor.predict(video)[0]
     explanation = predictor.explain(video)
 
@@ -136,9 +157,13 @@ def make_plan(
     ranked_thumbs = None
     candidates = list(dict.fromkeys([t for t in [video.thumbnail_path, *(thumbnails or [])] if t]))
     if candidates and predictor.features.uses_thumbnails:
+        # titles and thumbnails interact in the network: pick the best pair among the top
+        # titles, not the best thumbnail for the title that was best with the draft's one
+        top = list(titles["title"].head(PAIR_TITLES))
+        pair = predictor.compare_grid(video, top, candidates).iloc[0]
+        options = {"title": str(pair["title"]), "thumbnail_path": str(pair["thumbnail"])}
+        improved = replace(video, **options)
         ranked_thumbs = predictor.compare_thumbnails(improved, candidates)
-        options["thumbnail_path"] = str(ranked_thumbs.iloc[0]["thumbnail"])
-        improved = replace(improved, thumbnail_path=options["thumbnail_path"])
 
     slots = predictor.publish_times(improved, timezone_name)
     best_slot = slots.loc[slots["median"].idxmax()]
@@ -158,9 +183,13 @@ def make_plan(
         j = subsets.index(without)
         skip_cost[OPTION_LEVER[key]] = (best_pred.median + 1) / (preds[j].median + 1)
     uplift = predictor.explain(best, reference=video) if best is not video else None
+    # the gap fixed for its own publish time; the "now" left as given, so a review dates an
+    # undated plan by when it was made, as before
+    as_published = replace(best, days_since_last_upload=raw.days_since_last_upload)
+    as_published = replace(as_published.with_fixed_gap(), as_of=given_as_of)
     return Plan(
         video, draft_pred, explanation, titles, ranked_thumbs, slots, best, best_pred,
-        timezone_name, predictor.target, uplift, skip_cost,
+        timezone_name, predictor.target, uplift, skip_cost, as_published,
     )  # fmt: skip
 
 
@@ -588,6 +617,10 @@ def record_plan(
         )
     p = plan.best_prediction
     best = plan.best
+    if plan.best_as_published is not None:
+        best = plan.best_as_published  # reviewed against what the video will really have
+        if predictor is not None:
+            p = predictor.predict(best)[0]
     if best.thumbnail_path:  # a review may run from another folder
         best = replace(best, thumbnail_path=str(Path(best.thumbnail_path).resolve()))
     trajectory = None

@@ -669,6 +669,15 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   "THE" is kept; a draft in another language gets no English templates, and Claude is told
   the language. The Claude call times out after a minute with one retry, and the `llm` extra
   needs anthropic 2.25 or later (the first checked to accept the options it sends).
+- Plans score every version of an undated draft at one moment, so versions are no longer
+  ranked by which side of a minute or hour they were scored on.
+- Plans pick the title and thumbnail as a pair (the top five titles with every thumbnail),
+  since they interact in the network, rather than the best thumbnail for the title that was
+  best with the draft's thumbnail.
+- A recorded plan stores the gap since the last upload as it will be at the recommended
+  publish time, and its prediction for that, which is what reviews compare with.
+- A plan's JSON (`/plan`, `ytviews plan --json`) has no NaN: a missing skip cost or a 0/0
+  ratio is null rather than an API error.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
