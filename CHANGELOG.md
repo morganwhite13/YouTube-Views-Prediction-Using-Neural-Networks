@@ -645,6 +645,15 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   some of the backtest's test videos: blend 0.559 and network 0.569 (0.556 / 0.569 tuned), so
   tuning hardly flatters it. Two other review points are recorded in `tune.py` with what was
   measured.
+- Training reports say what their numbers count and use the model's own settings:
+  - Test figures are over snapshots (a video fetched several times counts once per fetch),
+    and report.md, the HTML report and its scatter caption now say so instead of "videos".
+  - report.md and report.png take the range label and its target coverage from the model's
+    quantiles (they always said p10-p90 and 80%), and name its target (likes, comments)
+    instead of views.
+  - An undefined R² or rank correlation shows as "–", not "nan".
+  - A NaN prediction no longer crashes the HTML report's scatter chart; such points are left
+    out.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

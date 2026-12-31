@@ -357,7 +357,10 @@ def run_experiment(
     test_pred.to_csv(out_dir / "test_predictions.csv", index=False)
     (out_dir / "report.md").write_text(render_report(meta), encoding="utf-8")
     (out_dir / "MODEL_CARD.md").write_text(render_model_card(meta), encoding="utf-8")
-    _maybe_plot(out_dir, test_pred, importance, target)
+    from .report_html import _band
+
+    _maybe_plot(out_dir, test_pred, importance, target,
+                band=_band(meta)[1].replace("–", "-"))  # fmt: skip
     return meta
 
 
@@ -506,8 +509,18 @@ def _shares(labels: np.ndarray, inside: np.ndarray, order: list[str]) -> dict:
     }
 
 
+def _num(x: Any, fmt: str) -> str:
+    """``x`` formatted, or "–" when undefined (NaN, None): a constant target has no R²."""
+    return format(x, fmt) if x is not None and np.isfinite(x) else "–"
+
+
 def render_report(meta: dict[str, Any]) -> str:
+    from .report_html import _band
+
     ds = meta["dataset"]
+    target = meta.get("target", "views")
+    _, band, cover = _band(meta)
+    band = band.replace("–", "-")
     lines = [
         "# ytviews training report",
         "",
@@ -520,17 +533,19 @@ def render_report(meta: dict[str, Any]) -> str:
         "",
         "## Test-set metrics",
         "",
-        "Errors are on the log scale. *Median factor error* 1.8 means the typical prediction is "
-        "within 1.8x of the true view count.",
+        "Errors are on the log scale, over every test snapshot (a video fetched several times "
+        "counts once per fetch). *Median factor error* 1.8 means the typical prediction is "
+        f"within 1.8x of the true {target} count.",
         "",
         "| model | MAE (log) | R² (log) | Spearman | median factor error | within 2x "
-        "| within 10x | p10-p90 coverage |",
+        f"| within 10x | {band} coverage |",
         "|---|---|---|---|---|---|---|---|",
     ]
     for name, m in sorted(meta["metrics"].items(), key=lambda kv: kv[1]["mae_log"]):
         cov = f"{m['interval_coverage']:.0%}" if "interval_coverage" in m else "-"
         lines.append(
-            f"| {name} | {m['mae_log']:.3f} | {m['r2_log']:.3f} | {m['spearman']:.3f} | "
+            f"| {name} | {m['mae_log']:.3f} | {_num(m['r2_log'], '.3f')} | "
+            f"{_num(m['spearman'], '.3f')} | "
             f"{m['median_factor_error']:.2f}x | {m['within_2x']:.0%} | {m['within_10x']:.0%} "
             f"| {cov} |"
         )
@@ -550,11 +565,11 @@ def render_report(meta: dict[str, Any]) -> str:
             "",
             "## Is the range right for every kind of video?",
             "",
-            "Share of test videos whose true count fell inside the p10-p90 range (target 80%), "
-            "by group. With few videos in a group the share is noisy: about ±"
+            f"Share of test snapshots whose true count fell inside the {band} range (target "
+            f"{cover:.0%}), by group. With few in a group the share is noisy: about ±"
             "100/√n points.",
             "",
-            "| group | videos | inside the range |",
+            "| group | snapshots | inside the range |",
             "|---|---|---|",
         ]
         for dimension, groups in segments.items():
@@ -564,7 +579,11 @@ def render_report(meta: dict[str, Any]) -> str:
 
 
 def _maybe_plot(
-    out_dir: Path, test_pred: pd.DataFrame, importance: dict[str, float], target: str = "views"
+    out_dir: Path,
+    test_pred: pd.DataFrame,
+    importance: dict[str, float],
+    target: str = "views",
+    band: str = "p10-p90",
 ) -> None:
     try:
         # A standalone Figure renders without pyplot, so the caller's backend (e.g. inline
@@ -598,13 +617,13 @@ def _maybe_plot(
         xscale="log",
         yscale="log",
         xlabel=f"actual {target}",
-        ylabel=f"predicted {target} (p10-p90)",
+        ylabel=f"predicted {target} ({band})",
         title="Test set: predicted vs actual",
     )
     ax = axes[1]
     names = list(importance)[::-1]
     ax.barh(names, [importance[n] for n in names], color="#2f6db5")
-    ax.set(xlabel="MAE increase when shuffled (log views)", title="Feature-group importance")
+    ax.set(xlabel=f"MAE increase when shuffled (log {target})", title="Feature-group importance")
     fig.tight_layout()
     fig.savefig(out_dir / "report.png", dpi=120)
 

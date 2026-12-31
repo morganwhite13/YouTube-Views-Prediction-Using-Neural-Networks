@@ -115,6 +115,10 @@ def scatter_svg(
     preds: pd.DataFrame, max_points: int = 500, seed: int = 0, target: str = "views"
 ) -> str:
     """Predicted (p50, with p10-p90 whiskers) vs actual views on log-log axes, drawn to scale."""
+    cols = ["views", "pred_low", "pred_median", "pred_high"]
+    preds = preds[np.isfinite(preds[cols].to_numpy(float)).all(axis=1)]  # NaN: no axis range
+    if preds.empty:
+        return ""
     if len(preds) > max_points:
         preds = preds.sample(max_points, random_state=seed)
     a = np.log10(preds["views"].clip(lower=1).to_numpy())
@@ -212,9 +216,9 @@ def _segments(segments: dict, target: float = 0.8) -> str:
     return (
         "<section><h2>Is the range right for every kind of video?</h2>"
         f"<p>How often the true count fell inside the predicted range (target {target:.0%}), "
-        "by group. "
+        "by group, over test snapshots. "
         "Small groups are noisy; ⚠ marks a gap larger than that noise.</p>"
-        '<div class="scroll"><table><thead><tr><th>Group</th><th>Videos</th>'
+        '<div class="scroll"><table><thead><tr><th>Group</th><th>Snapshots</th>'
         "<th>Inside the range</th></tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>"
         "</section>"
     )
@@ -273,9 +277,12 @@ def render_html(
         cov = ours.get("interval_coverage")
         cells = [
             (f"{ours['median_factor_error']:.2f}×", "typical error (median factor)"),
-            (f"{ours['within_2x']:.0%}", "of videos predicted within 2×"),
+            (f"{ours['within_2x']:.0%}", "of test predictions within 2×"),
             (f"{cov:.0%}" if cov is not None else "–", f"landed inside the {band} range"),
-            (f"{ours['spearman']:.2f}", f"rank correlation with actual {target}"),
+            (
+                f"{ours['spearman']:.2f}" if np.isfinite(ours["spearman"]) else "–",
+                f"rank correlation with actual {target}",
+            ),
         ]
         headline = '<div class="headline">' + "".join(
             f'<div><span class="v">{v}</span><span class="k">{k}</span></div>' for v, k in cells
@@ -286,8 +293,9 @@ def render_html(
         scatter = (
             "<section><h2>Predictions against reality</h2><figure>"
             + scatter_svg(preds, target=target)
-            + "<figcaption>Each dot is a test-set video: its predicted median against the views "
-            f"it actually had, on log scales. Vertical lines show the {band} range; the dashed "
+            + "<figcaption>Each dot is a test snapshot (a video at the age it was fetched): its "
+            f"predicted median against the {target} it actually had, on log scales. Vertical "
+            f"lines show the {band} range; the dashed "
             "diagonal is a perfect prediction.</figcaption></figure></section>"
         )
 
@@ -347,8 +355,8 @@ def render_html(
   <section>
     <h2>How it was built</h2>
     <ul class="method">
-      <li>Target: log of views at the moment they were fetched; the video's age at that moment
-      is an input, so the model can predict views after 1 day, 1 week or 1 year.</li>
+      <li>Target: log of {target} at the moment they were fetched; the video's age at that
+      moment is an input, so the model can predict {target} after 1 day, 1 week or 1 year.</li>
       <li>Text encoder: <code>{html.escape(meta.get("text_encoder", "?"))}</code>; thumbnails:
       <code>{html.escape(str(meta.get("image_encoder", "none")))}</code>.</li>
       <li>Wide-and-deep network with one tower per input; the channel's context gates the
