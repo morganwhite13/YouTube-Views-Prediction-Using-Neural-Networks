@@ -772,6 +772,13 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   alarm until 30 more new videos arrive (it retrained, and threw the result away, every run).
   Checked and not changed: video age, since held-out error doesn't grow for young videos on
   the README data (0.31–0.44 under a week, 0.50 overall).
+- Channel report (`channel-report`, and the one `update` writes):
+  - a NULL title, or a channel whose videos have no category, no longer crashes it;
+  - missing predictions show "–" (were "nan", and a "nan×" ratio styled as a miss);
+  - `--channel-id ""` reports the channel-less videos, not every channel in the store;
+  - an upload within an hour of another isn't its history or "last upload" (as in training);
+  - publish dates are in the report's time zone, like its publish times;
+  - a given `now` sets the publish-time slots and the page's date (they used the real date).
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

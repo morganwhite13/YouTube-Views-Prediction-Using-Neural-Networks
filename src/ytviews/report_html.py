@@ -101,6 +101,8 @@ FONTS = (
 
 
 def _fmt_views(n: float) -> str:
+    if not np.isfinite(n):  # a prediction that isn't a number: not the text "nan"
+        return "–"
     for unit, div in (("B", 1e9), ("M", 1e6), ("K", 1e3)):
         if n >= div:
             return f"{n / div:.1f}{unit}"

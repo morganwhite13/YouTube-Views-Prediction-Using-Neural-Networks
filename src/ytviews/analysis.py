@@ -35,7 +35,7 @@ def outliers(
     df = add_channel_history(df)  # from every snapshot given: history as of each publish date
     if latest_only:  # then score each video once, at its newest snapshot
         df = df.sort_values("fetched_at").drop_duplicates("video_id", keep="last")
-    if channel_id:
+    if channel_id is not None:  # "" is the channel-less videos, not every channel
         df = df[df["channel_id"] == channel_id]
         if df.empty:
             raise ValueError(f"no stored videos for channel {channel_id}")

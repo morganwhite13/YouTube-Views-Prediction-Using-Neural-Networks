@@ -14,7 +14,7 @@ import pandas as pd
 
 from .analysis import outliers, title_terms
 from .categories import CATEGORY_NAMES
-from .features import MIN_AGE_DAYS, add_channel_history
+from .features import MIN_AGE_DAYS, SAME_UPLOAD_DAYS, add_channel_history
 from .predictor import Predictor, VideoInput
 from .report_html import CSS, FONTS, _fmt_views, _sup
 
@@ -70,11 +70,29 @@ def _timeline_svg(table: pd.DataFrame) -> str:
     return "".join(out)
 
 
+def _text(value: Any) -> str:
+    """Escaped text of a cell that may be missing (a NULL title): empty, not "nan"."""
+    return "" if value is None or (isinstance(value, float) and math.isnan(value)) else (
+        html.escape(str(value)))  # fmt: skip
+
+
+def _ratio_cell(x: float) -> str:
+    if not np.isfinite(x):  # neither a win nor a miss
+        return "<td>–</td>"
+    return f'<td class="{"up" if x >= 1 else "down"}">{x:.2f}×</td>'
+
+
+def _mode(values: pd.Series, default: str) -> str:
+    """The most common value, or ``default`` when none is known (an import without them)."""
+    m = values.dropna().mode()
+    return str(m.iloc[0]) if len(m) else default
+
+
 def _video_table(rows: pd.DataFrame) -> str:
     body = "".join(
-        f'<tr><td class="t">{html.escape(r.title)}</td><td>{r.published_at}</td>'
+        f'<tr><td class="t">{_text(r.title)}</td><td>{r.published_at}</td>'
         f"<td>{_fmt_views(r.views)}</td><td>{_fmt_views(r.expected)}</td>"
-        f'<td class="{"up" if r.factor >= 1 else "down"}">{r.factor:.2f}×</td></tr>'
+        f"{_ratio_cell(r.factor)}</tr>"
         for r in rows.itertuples()
     )
     return (
@@ -94,7 +112,7 @@ def _heatmap(grid: pd.DataFrame) -> str:
         by_hour = {r.hour: r for r in day.sort_values("hour").itertuples()}
         for h in range(24):
             r = by_hour.get(h)
-            if r is None:
+            if r is None or not np.isfinite(r.median):
                 cells.append("<div></div>")
                 continue
             share = 0.12 + 0.88 * (r.median - lo) / (hi - lo or 1)
@@ -139,6 +157,11 @@ def _video_from_row(
         # no channel (an old import): the other channel-less videos aren't its uploads, and
         # training gives such rows no history or gap
         earlier = earlier.iloc[:0]
+    # an upload within SAME_UPLOAD_DAYS is this video's twin, neither history nor the last
+    # upload, as in training (features._history_as_of_publish)
+    earlier = earlier[
+        earlier["published_at"] < row["published_at"] - pd.Timedelta(days=SAME_UPLOAD_DAYS)
+    ]
     count, avg = row.get("channel_video_count"), np.nan
     if at_publish is not None and row.get("video_id") in at_publish.index:
         count, avg = at_publish.loc[row["video_id"], ["channel_video_count", "channel_avg_views"]]
@@ -239,7 +262,7 @@ def next_video(latest: pd.DataFrame, now: datetime | None = None) -> VideoInput:
         channel_video_count=None if pd.isna(count) else float(count),
         channel_total_views=None if pd.isna(total) else float(total),
         as_of=at.to_pydatetime(),
-        category_id=str(latest["category_id"].mode().iloc[0]),
+        category_id=_mode(latest["category_id"], VideoInput.category_id),  # the default
         duration_s=float(latest["duration_s"].median()) if latest["duration_s"].notna().any()
         else None,
         recent_video_views=recent["views"].tolist()[::-1],
@@ -343,9 +366,8 @@ def _live_section(live: pd.DataFrame, horizon_days: float) -> str:
     if live.empty:
         return ""
     body = "".join(
-        f'<tr><td class="t">{html.escape(str(r.title))}</td><td>{r.age_days:.1f} d</td>'
-        f"<td>{_fmt_views(r.views)}</td>"
-        f'<td class="{"up" if r.pace >= 1 else "down"}">{r.pace:.2f}×</td>'
+        f'<tr><td class="t">{_text(r.title)}</td><td>{r.age_days:.1f} d</td>'
+        f"<td>{_fmt_views(r.views)}</td>{_ratio_cell(r.pace)}"
         f"<td>{_fmt_views(r.median)}</td><td>{_fmt_views(r.low)}–{_fmt_views(r.high)}</td></tr>"
         for r in live.itertuples()
     )
@@ -407,14 +429,19 @@ def channel_report_html(
 ) -> str:
     # ``df``: every snapshot, so each video's history is as of its publish date (as training)
     table = outliers(predictor, df, channel_id, latest_only=True)
+    # publish dates in the report's time zone, as its publish times are (outliers' are UTC)
+    local = (df.drop_duplicates("video_id").set_index("video_id")["published_at"]
+             .dt.tz_convert(timezone_name).dt.date)  # fmt: skip
+    table["published_at"] = table["video_id"].map(local)
     live = live_uploads(predictor, df, channel_id, horizon_days=live_horizon_days,
                         now=now or datetime.now(timezone.utc))  # fmt: skip
     videos = df[df["channel_id"] == channel_id].sort_values("fetched_at")
     latest = videos.drop_duplicates("video_id", keep="last").sort_values("published_at")
     name = channel_name(latest, channel_id)
     subs = current_subscribers(latest)
-    cat = latest["category_id"].mode().iloc[0]
-    grid = predictor.publish_times(next_video(latest, now=now), timezone_name)
+    cat = _mode(latest["category_id"], "unknown")
+    # slots from the report's "now", not the real date: the wait counts into the upload gap
+    grid = predictor.publish_times(next_video(latest, now=now), timezone_name, start=now)
     best = grid.sort_values("median", ascending=False).head(3)
     beat = int((table["verdict"] == "beat expectations").sum())
     below = int((table["verdict"] == "below expectations").sum())
@@ -434,7 +461,7 @@ def channel_report_html(
         if in_sample
         else ""
     )
-    created = datetime.now(timezone.utc).strftime("%d %B %Y")
+    created = (now or datetime.now(timezone.utc)).strftime("%d %B %Y")
     subs_text = "hidden" if pd.isna(subs) else _fmt_views(subs)
     return f"""<meta charset="utf-8">
 <title>{html.escape(name)} Channel Report</title>
