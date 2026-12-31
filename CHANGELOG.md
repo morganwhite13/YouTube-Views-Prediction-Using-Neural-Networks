@@ -779,6 +779,17 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   - an upload within an hour of another isn't its history or "last upload" (as in training);
   - publish dates are in the report's time zone, like its publish times;
   - a given `now` sets the publish-time slots and the page's date (they used the real date).
+- Video CSVs (`batch`, `schedule`, `calendar`):
+  - every cell is read as text, so a video titled "NA" or "None" is a title (was "row 2 has
+    no title") and ids keep leading zeros;
+  - a number as `published_at` is an error (was read as nanoseconds: 1 January 1970);
+  - yes/no columns accept 1/0, true/false, yes/no, on/off (and hd/sd for `hd`), and anything
+    else is an error (was False: the API's own "hd" read as SD);
+  - numbers are checked as the API checks them: finite, not negative, `age_days` above 0;
+  - a relative `thumbnail_path` is relative to the CSV's folder, and one that isn't found is
+    an error (it was predicted as if there were no thumbnail);
+  - `schedule` and `calendar` say a file isn't a UTF-8 CSV rather than a traceback.
+- Title terms (channel report, digest) skip a video with no title rather than crashing.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

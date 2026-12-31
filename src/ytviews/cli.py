@@ -1013,16 +1013,15 @@ def schedule_cmd(
     model: ModelOpt = settings.default_model_path,
 ) -> None:
     """Spread planned videos over the coming days (one per day) for the most total views."""
-    import pandas as pd
 
-    from .analysis import videos_from_frame
+    from .analysis import read_videos_csv
     from .planner import schedule
     from .predictor import Predictor
 
     _check_timezone(timezone)
     p = Predictor.load(model)
     try:
-        videos = videos_from_frame(pd.read_csv(csv))
+        videos = read_videos_csv(csv)
         plan = schedule(p, videos, timezone_name=timezone, days=days)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
@@ -1058,7 +1057,7 @@ def calendar_cmd(
     """Plan the order, spacing and hour of several uploads for the most total views."""
     import pandas as pd
 
-    from .analysis import videos_from_frame
+    from .analysis import read_videos_csv
     from .planner import calendar
     from .predictor import Predictor
 
@@ -1071,7 +1070,7 @@ def calendar_cmd(
             raise typer.BadParameter(f"--last-upload: {exc}") from exc
     p = Predictor.load(model)
     try:
-        videos = videos_from_frame(pd.read_csv(csv))
+        videos = read_videos_csv(csv)
         plan = calendar(p, videos, timezone_name=timezone, days=days, min_gap_days=min_gap,
                         last_upload=last)  # fmt: skip
     except ValueError as exc:
@@ -1306,13 +1305,15 @@ def batch(
 
     p = Predictor.load(model)
     try:
-        table = pd.read_csv(input_csv, dtype={"category_id": str})
+        # every cell as text, as read_videos_csv: "NA" is a title, ids keep leading zeros, and
+        # the output repeats the cells as they were
+        table = pd.read_csv(input_csv, dtype=str, keep_default_na=False)
     except (pd.errors.EmptyDataError, pd.errors.ParserError, UnicodeDecodeError) as exc:
         raise typer.BadParameter(f"can't read {input_csv} as CSV: {exc}") from exc
     if table.empty:
         raise typer.BadParameter(f"{input_csv} has no rows to predict")
     try:
-        result = predict_table(p, table)
+        result = predict_table(p, table, base_dir=input_csv.parent)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     result.to_csv(out, index=False)
