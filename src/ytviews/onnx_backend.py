@@ -14,6 +14,7 @@ tfidf``, ``--image-encoder stats``): sentence-transformers and CLIP are PyTorch 
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,18 @@ from .intervals import widen
 
 ONNX_FILE = "network.onnx"
 ONNX_META_FILE = "network.json"
+MIN_TORCH = (2, 5)  # torch.onnx.export(dynamo=True, dynamic_shapes=...)
+
+
+def network_digest(model_dir: str | Path) -> str:
+    """sha1 of the model.pt an export was made from: an export copied over with a retrained
+    model's other files, but not deleted, must not load with them."""
+    return hashlib.sha1((Path(model_dir) / "model.pt").read_bytes()).hexdigest()
+
+
+def _torch_version(version: str) -> tuple[int, int]:
+    major, minor = (version.split("+")[0].split(".") + ["0"])[:2]
+    return int(major), int("".join(c for c in minor if c.isdigit()) or 0)
 
 
 def export_onnx(model_dir: str | Path, opset: int = 18) -> Path:
@@ -33,6 +46,11 @@ def export_onnx(model_dir: str | Path, opset: int = 18) -> Path:
 
     from .predictor import Predictor, VideoInput
 
+    if _torch_version(torch.__version__) < MIN_TORCH:
+        raise ImportError(
+            f"exporting to ONNX needs PyTorch {'.'.join(map(str, MIN_TORCH))} or later "
+            f"(this is {torch.__version__}): pip install -U torch"
+        )
     model_dir = Path(model_dir)
     p = Predictor.load(model_dir, backend="torch")
     nn_reg = getattr(p.regressor, "nn", p.regressor)
@@ -70,6 +88,7 @@ def export_onnx(model_dir: str | Path, opset: int = 18) -> Path:
                 "y_mean": float(nn_reg.y_mean),
                 "y_std": float(nn_reg.y_std),
                 "interval_offset": float(nn_reg.interval_offset),
+                "model_sha1": network_digest(model_dir),
             },
             indent=2,
         ),
@@ -97,6 +116,11 @@ class OnnxNetwork:
                 f"No ONNX export in {model_dir}; run `ytviews export-onnx {model_dir}` first "
                 "(or install PyTorch)."
             )
+        if not (model_dir / ONNX_META_FILE).exists():
+            raise FileNotFoundError(
+                f"{model_dir / ONNX_META_FILE} is missing; run `ytviews export-onnx {model_dir}` "
+                "again."
+            )
         try:
             import onnxruntime as ort
         except ImportError as exc:  # pragma: no cover - depends on the install
@@ -106,7 +130,14 @@ class OnnxNetwork:
         session = ort.InferenceSession(
             str(model_dir / ONNX_FILE), options, providers=["CPUExecutionProvider"]
         )
-        return cls(session, json.loads((model_dir / ONNX_META_FILE).read_text(encoding="utf-8")))
+        meta = json.loads((model_dir / ONNX_META_FILE).read_text(encoding="utf-8"))
+        # exports made before the stamp can't be checked
+        if meta.get("model_sha1") and meta["model_sha1"] != network_digest(model_dir):
+            raise FileNotFoundError(
+                f"The ONNX export in {model_dir} is from an earlier version of this model; run "
+                f"`ytviews export-onnx {model_dir}` again."
+            )
+        return cls(session, meta)
 
     def predict_quantiles(self, inputs: dict[str, np.ndarray], calibrated: bool = True):
         feed = {

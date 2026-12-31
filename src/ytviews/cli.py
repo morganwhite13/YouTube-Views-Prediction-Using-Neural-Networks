@@ -1849,6 +1849,23 @@ def report(
     typer.echo(path.read_text(encoding="utf-8"))
 
 
+def _reexport_onnx(model: Path, had_export: bool) -> None:
+    """A retrained model has no ONNX export (an old one would be for the old network): make
+    one again if the model had one, so a server on YTVIEWS_BACKEND=onnx picks it up."""
+    from .onnx_backend import ONNX_FILE
+
+    if not had_export or (model / ONNX_FILE).exists():
+        return
+    try:
+        from .onnx_backend import export_onnx
+
+        export_onnx(model)
+        typer.echo(f"exported {model} to ONNX again")
+    except Exception as exc:  # noqa: BLE001 - the retrain itself succeeded
+        typer.secho(f"Warning: couldn't export the retrained model to ONNX ({exc}); run "
+                    f"`ytviews export-onnx {model}`.", fg="yellow")  # fmt: skip
+
+
 def _promote(candidate: Path, model: Path) -> None:
     """Swap a freshly trained model folder in for the current one.
 
@@ -2037,6 +2054,7 @@ def update(
         gated = (existing is not None and not outdated and existing.target == "views"
                  and keep_better and bool(existing.meta.get("created_at")))  # fmt: skip
         replacing = model.exists()
+        had_export = (model / "network.onnx").exists()
         target_dir = model.with_name(f".{model.name}-candidate") if replacing else model
         if target_dir != model and target_dir.exists():
             shutil.rmtree(target_dir)
@@ -2077,6 +2095,7 @@ def update(
             if replacing:
                 _promote(target_dir, model)
             typer.echo(f"saved to {model} ({meta['elapsed_s']}s)")
+        _reexport_onnx(model, had_export)
     else:
         typer.echo("no retraining needed")
 

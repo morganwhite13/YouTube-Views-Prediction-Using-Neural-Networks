@@ -432,6 +432,8 @@ class Predictor:
 
     def predict(self, videos: VideoInput | list[VideoInput]) -> list[Prediction]:
         videos = [videos] if isinstance(videos, VideoInput) else videos
+        if not videos:  # an empty frame has no columns to build features from
+            return []
         df = pd.DataFrame([v.to_row() for v in videos])
         num = numeric_frame(df)  # built once, for the model and for the range notes
         q = self.predict_frame(df, num)

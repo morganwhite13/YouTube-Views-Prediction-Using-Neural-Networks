@@ -754,6 +754,13 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - A tuned config records where a time split's test set starts. `train --config` and `update`
   warn when it now starts earlier: older videos collected since (a new channel's back
   catalogue) would put rows the tuning scored on into the test set.
+- An ONNX export records the network it was made from. The ONNX backend refuses an export
+  left behind when a retrained model is copied over (it served the old network with the new
+  features and blend). `ytviews update` exports a retrained model again when the one it
+  replaced had an export; before, a server on `YTVIEWS_BACKEND=onnx` kept the old model.
+- `export-onnx` on PyTorch older than 2.5 says it needs 2.5, instead of a TypeError.
+- `Predictor.predict([])` returns `[]` (was KeyError).
+- README: a model folder is loaded with pickle; only load folders you trust.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

@@ -250,6 +250,10 @@ Runtime instead, matching PyTorch to about 1e-6 and roughly 10x faster for singl
 CPU. `Dockerfile.serve` builds an API image without PyTorch. The offline encoders are needed for
 that (`ytviews train --encoder tfidf --image-encoder stats`), since sentence-transformers and CLIP are
 PyTorch models themselves.
+An export is tied to the network it was made from: copying a retrained model over without its
+new export makes the ONNX backend refuse the old one, and `ytviews update` exports again when
+the model it replaces had one. A model folder is loaded with pickle (`joblib`), which can run
+code, so only load model folders you trust.
 
 ## How it works
 
