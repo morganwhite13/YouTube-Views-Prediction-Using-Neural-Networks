@@ -5,8 +5,10 @@ video of the same age gets?"*. Each feature group (title text, thumbnail, channe
 either "as given" or replaced by its training average; with ~10 groups every one of the 2^10
 combinations fits in a single forward pass, so the Shapley values are exact rather than sampled.
 
-Effects are additive in log space, i.e. multiplicative on views:
-``baseline_views x factor_1 x factor_2 x ... = predicted_views``.
+Effects are additive in log1p space, i.e. multiplicative on views + 1:
+``(baseline_views + 1) x factor_1 x factor_2 x ... = predicted_views + 1``. For views in the
+hundreds or more that is the views' own product; for small counts (likes, comments) the
+factors are ratios of count + 1.
 
 With ``reference=`` another video takes the average video's place, which answers *"why does
 this version beat that one?"*: ``ytviews plan`` uses it to split the uplift of the best version
@@ -44,8 +46,15 @@ class Explanation:
 
 
 def _baseline_inputs(predictor: Predictor, x: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
-    """The 'average video': standardised features at 0 (= training mean), commonest category."""
+    """The 'average video': standardised features at 0 (= training mean), commonest category.
+
+    The thumbnail's last column is a missing flag, not standardised: 0 there means "has a
+    thumbnail", so it keeps the video's own value. Otherwise a video explained without one
+    would get a thumbnail effect for a thumbnail nobody gave.
+    """
     base = {k: np.zeros_like(v) for k, v in x.items()}
+    if "thumbnail" in x:
+        base["thumbnail"][:, -1] = x["thumbnail"][:, -1]
     known = predictor.features.categories_
     counts = {
         c: n for c, n in getattr(predictor.features, "category_counts_", {}).items() if c in known

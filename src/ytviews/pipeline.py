@@ -38,13 +38,21 @@ from .train import BlendedRegressor, NeuralRegressor, TrainConfig
 BLEND_WEIGHTS = np.round(np.linspace(0, 1, 11), 2)
 
 
-def dataset_summary(df: pd.DataFrame) -> dict[str, Any]:
+def dataset_summary(df: pd.DataFrame, target: str = "views") -> dict[str, Any]:
+    # once per video (its newest snapshot): a video fetched often would count many times
+    newest = df.sort_values("fetched_at").drop_duplicates("video_id", keep="last") \
+        if "fetched_at" in df else df  # fmt: skip
     return {
         "rows": int(len(df)),
         "videos": int(df["video_id"].nunique()),
         "channels": int(df["channel_id"].nunique()),
         "categories": int(df["category_id"].nunique()),
-        "median_views": float(df["views"].median()),
+        "median_views": float(newest["views"].median()),
+        **(
+            {f"median_{target}": float(newest[target].median())}
+            if target != "views" and target in newest
+            else {}
+        ),  # fmt: skip
         "published_range": [str(df["published_at"].min()), str(df["published_at"].max())],
         # .all() of nothing is True: an empty database isn't "synthetic"
         "synthetic": bool(
@@ -344,7 +352,7 @@ def run_experiment(
         "train_config": config.to_dict(),
         **({"tuned_with": tuned_with} if tuned_with else {}),
         # what the saved model was trained on: without a refit that is the train split only
-        "dataset": dataset_summary(df if refit else train),
+        "dataset": dataset_summary(df if refit else train, target),
         "metrics": results,
         "monitor_reference": latest_reference,
         "importance": importance,
@@ -449,7 +457,8 @@ def render_model_card(meta: dict[str, Any]) -> str:
         f"* Source: {data_kind}",
         f"* {ds['videos']:,} videos from {ds['channels']:,} channels ({ds['rows']:,} snapshots), "
         f"published {str(ds['published_range'][0])[:10]} to {str(ds['published_range'][1])[:10]}",
-        f"* Median views: {ds['median_views']:,.0f}",
+        f"* Median {target} per video (newest snapshot): "
+        f"{ds.get(f'median_{target}', ds['median_views']):,.0f}",
         "",
         "## Evaluation",
         "",

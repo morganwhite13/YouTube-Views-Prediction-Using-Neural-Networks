@@ -654,6 +654,12 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   - An undefined R² or rank correlation shows as "–", not "nan".
   - A NaN prediction no longer crashes the HTML report's scatter chart; such points are left
     out.
+- Explanations no longer give a video without a thumbnail a "thumbnail" effect: the average
+  video they compare with had the thumbnail's missing flag at 0 ("has one"). Their factors are
+  documented as ratios of count + 1, which matters only for small counts.
+- The model card, HTML report and dataset summary give the median per video (its newest
+  snapshot), not per snapshot, and a likes or comments model's card gives that target's
+  median rather than views'.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

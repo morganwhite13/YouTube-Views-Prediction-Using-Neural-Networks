@@ -244,7 +244,8 @@ def render_html(
     ds = meta["dataset"]
     # meta.json values are escaped: a model folder from someone else can't inject markup into a
     # report meant to be shared
-    target = html.escape(str(meta.get("target", "views")))
+    raw_target = str(meta.get("target", "views"))
+    target = html.escape(raw_target)
     ensemble = html.escape(str(meta["train_config"].get("ensemble", "?")))
     elapsed = html.escape(str(meta.get("elapsed_s", "?")))
     ours = meta["metrics"].get(NEURAL, {})
@@ -332,7 +333,8 @@ def render_html(
     <ul class="facts">
       <li><b>{ds["videos"]:,}</b> videos</li><li><b>{ds["channels"]:,}</b> channels</li>
       <li>published <b>{start}</b> to <b>{end}</b></li>
-      <li>median <b>{_fmt_views(ds["median_views"])}</b> views</li>
+      <li>median <b>{_fmt_views(ds.get(f"median_{raw_target}", ds["median_views"]))}</b>
+      {target} per video</li>
     </ul>
     {note}
   </header>
