@@ -163,6 +163,9 @@ class PlanRequest(BaseModel):
     use_llm: bool = Field(False, description="Also ask Claude for title ideas (paid API call)")
 
 
+_PNG_MODES = {"1", "L", "LA", "I", "I;16", "P", "RGB", "RGBA"}  # what PNG stores as is
+
+
 def _decode_image(b64: str) -> bytes:
     try:
         data = base64.b64decode(b64, validate=True)
@@ -188,18 +191,21 @@ def _decode_image(b64: str) -> bytes:
             )
         try:
             # Decode it all now (verify() checks almost nothing in a JPEG, so a truncated one
-            # used to fail later) and pass on a clean PNG of the same pixels, read as the
-            # encoders read files (upright, transparency on white: a plain RGB convert loses
-            # both, and the orientation tag isn't in the PNG)
-            from .images import _normalise
-
-            rgb = _normalise(img)
+            # used to fail later) and pass on a clean PNG of the same pixels. Transparency,
+            # bit depth and the orientation tag are kept: each model's encoder reads the
+            # image as it was trained to (images.DECODE_VERSION), as it reads a file.
+            img.load()
+            exif = img.getexif()
+            if img.mode not in _PNG_MODES:  # CMYK, YCbCr...: no PNG form
+                img = img.convert("RGBA" if "A" in img.mode else "RGB")
+            out = io.BytesIO()
+            img.save(out, format="PNG", exif=exif)
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(422, "thumbnail_base64 is not a readable image") from exc
-    if rgb is None:
+    from .images import MIN_SIDE
+
+    if min(width, height) < MIN_SIDE:
         raise HTTPException(422, "thumbnail_base64 is too small to be a thumbnail")
-    out = io.BytesIO()
-    rgb.save(out, format="PNG")
     return out.getvalue()
 
 

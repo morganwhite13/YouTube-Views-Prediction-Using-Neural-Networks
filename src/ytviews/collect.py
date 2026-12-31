@@ -8,6 +8,7 @@ creator ("will this upload beat my usual numbers?").
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 import urllib.error
@@ -310,9 +311,25 @@ def _is_image(data: bytes) -> bool:
     from PIL import Image
 
     try:
+        # decoded in full: verify() checks almost nothing in a JPEG, so a download cut short
+        # was saved, and then skipped as "already downloaded" by every later run
         with Image.open(io.BytesIO(data)) as img:
-            img.verify()
+            img.load()
         return True
+    except Exception:
+        return False
+
+
+def _have_thumbnail(path: Path) -> bool:
+    """A file is there that opens as an image (its header: cheap). An empty file or a saved
+    error page, as older versions could leave, is fetched again."""
+    from PIL import Image
+
+    try:
+        if path.stat().st_size == 0:
+            return False
+        with Image.open(path):
+            return True
     except Exception:
         return False
 
@@ -329,7 +346,7 @@ def download_thumbnails(
     todo = {
         vid: url
         for vid, url in store.thumbnail_urls().items()
-        if overwrite or not (folder / f"{vid}.jpg").exists()
+        if overwrite or not _have_thumbnail(folder / f"{vid}.jpg")
     }
 
     breaker = _OfflineBreaker("the thumbnail server")
@@ -345,12 +362,6 @@ def download_thumbnails(
             if not _is_image(data):  # an empty body or a proxy's HTML page: not saved, or it
                 log.debug("thumbnail %s: not an image", vid)  # would never be fetched again
                 return False
-            # write then rename, so a failed write can't leave a truncated file that later runs
-            # would skip as "already downloaded"
-            tmp = folder / f"{vid}.jpg.part"
-            tmp.write_bytes(data)
-            tmp.replace(folder / f"{vid}.jpg")
-            return True
         except Exception as exc:
             if _is_network_error(exc):
                 breaker.network_error()
@@ -358,9 +369,26 @@ def download_thumbnails(
                 breaker.ok()  # the server answered (a 404 for a removed video): it is reachable
             log.debug("thumbnail %s failed: %s", vid, exc)
             return False
+        # write then rename, so a failed write can't leave a truncated file that later runs
+        # would skip as "already downloaded". A local failure (disk full, no permission) is
+        # not the server being unreachable: it is reported as itself.
+        tmp = folder / f"{vid}.jpg.part"
+        try:
+            tmp.write_bytes(data)
+            tmp.replace(folder / f"{vid}.jpg")
+        except OSError as exc:
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
+            write_errors.append(exc)
+            return False
+        return True
 
+    write_errors: list[OSError] = []
     with ThreadPoolExecutor(max_workers=workers) as pool:
         results = list(pool.map(fetch, todo.items()))
+    if write_errors:
+        log.warning("%d thumbnails could not be saved in %s: %s", len(write_errors), folder,
+                    write_errors[0])  # fmt: skip
     breaker.check()
     return sum(results), len(results) - sum(results)
 

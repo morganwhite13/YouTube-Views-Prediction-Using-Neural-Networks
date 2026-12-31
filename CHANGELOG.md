@@ -808,6 +808,19 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   its decode version) and their embedding caches stay valid.
 - CLIP decodes and encodes thumbnails 64 at a time (a cold cache held every image decoded at
   once), and an image the model rejects is counted as missing instead of stopping the run.
+- Thumbnail text (OCR) reads the same picture as the other thumbnail features: upright, on
+  white, with YouTube's letterbox bars cropped, so a text box's area is a share of the
+  picture rather than of the frame. Models saved before keep their old reading, and old
+  cached readings stay theirs.
+- The letterbox crop is applied only to YouTube's 4:3 frame sizes and only where the bars
+  have an edge: a dark 4:3 picture (night sky and ground) is no longer cropped.
+- API uploads keep transparency, bit depth and the orientation tag, so each model reads them
+  as it was trained to (round 128's step had changed them for every model).
+- `ytviews thumbnails`: a download cut short is no longer saved (it was then skipped by every
+  later run), an empty or non-image file left by an older version is fetched again, and a
+  local write failure (disk full) is logged as such instead of being counted as the server
+  being unreachable and stopping the batch.
+- README: a thumbnail replaced on YouTube is not downloaded again (a limitation).
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

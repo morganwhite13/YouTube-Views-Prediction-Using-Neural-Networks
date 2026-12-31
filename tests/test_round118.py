@@ -44,6 +44,9 @@ def test_a_decoder_error_is_unreadable(engine, monkeypatch):
         def convert(self, mode):
             raise SyntaxError("broken PNG file")
 
+        def __getattr__(self, name):  # load, getexif...: OCR decodes as images do (round 129)
+            raise SyntaxError("broken PNG file")
+
     monkeypatch.setattr(Image, "open", lambda f: Broken())
     assert ocr.read_thumbnail(path) is None  # was raised, stopping training
 

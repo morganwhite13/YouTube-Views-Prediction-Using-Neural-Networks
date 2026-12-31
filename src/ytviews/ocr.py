@@ -66,12 +66,19 @@ def words(text: str) -> list[str]:
 
 
 FAILED = {"failed": True}  # the engine failed on a readable image: unknown, not "no text"
-_FAILED_DIGESTS: set[str] = set()  # this run's failures, not retried (nor logged) per row
+_FAILED_DIGESTS: set[tuple[str, int]] = (
+    set()
+)  # this run's failures, not retried (nor logged) per row
 
 
-def read_thumbnail(path: str | Path) -> dict[str, Any] | None:
+def read_thumbnail(path: str | Path, decode: int | None = None) -> dict[str, Any] | None:
     """``{"text", "area"}`` for an image file (cached by content), None if unreadable, or
-    :data:`FAILED` when OCR itself failed on it."""
+    :data:`FAILED` when OCR itself failed on it. ``decode`` is how the image is read
+    (:data:`ytviews.images.DECODE_VERSION`, the default): the pixels the other thumbnail
+    features see, so a text box's area is a share of the same picture."""
+    from .images import DECODE_VERSION, _normalise
+
+    decode = DECODE_VERSION if decode is None else decode
     if no_path(path):
         return None
     try:
@@ -82,9 +89,11 @@ def read_thumbnail(path: str | Path) -> dict[str, Any] | None:
     # a request keeps nothing between calls (cache.request): a failure under load would
     # otherwise stick to that upload for the life of the server
     remember = not in_request()
-    if remember and digest in _FAILED_DIGESTS:
+    if remember and (digest, decode) in _FAILED_DIGESTS:
         return FAILED
-    cache = cache_dir() / "ocr" / CACHE_VERSION / f"{digest}.json" if enabled() else None
+    # readings of images decoded another way are another reading (version 1: the old folder)
+    version = CACHE_VERSION if decode < 2 else f"{CACHE_VERSION}-d{decode}"
+    cache = cache_dir() / "ocr" / version / f"{digest}.json" if enabled() else None
     if cache is not None:
         try:
             return json.loads(cache.read_text(encoding="utf-8"))
@@ -96,9 +105,11 @@ def read_thumbnail(path: str | Path) -> dict[str, Any] | None:
 
     try:  # the bytes that were hashed: a file replaced since then can't be cached under them
         with Image.open(io.BytesIO(data)) as im:
-            img = im.convert("RGB")
+            img = _normalise(im) if decode >= 2 else im.convert("RGB")
     except (OSError, ValueError, TypeError, SyntaxError, EOFError,
             Image.DecompressionBombError):  # as images._open: unreadable  # fmt: skip
+        return None
+    if img is None:  # too small to be a thumbnail, as for the other features
         return None
     if img.width > MAX_WIDTH:
         img = img.resize((MAX_WIDTH, max(1, round(img.height * MAX_WIDTH / img.width))))
@@ -115,7 +126,7 @@ def read_thumbnail(path: str | Path) -> dict[str, Any] | None:
     except Exception as exc:  # noqa: BLE001 - one odd image mustn't stop a whole training run
         log.warning("OCR failed on %s (%s); treating it as unreadable", path, exc)
         if remember:
-            _FAILED_DIGESTS.add(digest)
+            _FAILED_DIGESTS.add((digest, decode))
         return FAILED
     result = {"text": " ".join(texts), "area": min(area / (img.width * img.height), 1.0)}
     if cache is not None:
@@ -132,7 +143,9 @@ def ocr_features(paths: Sequence[Any], titles: Sequence[str]) -> np.ndarray:
     return _ocr_features(paths, titles)[0]
 
 
-def _ocr_features(paths: Sequence[Any], titles: Sequence[str]) -> tuple[np.ndarray, np.ndarray]:
+def _ocr_features(
+    paths: Sequence[Any], titles: Sequence[str], decode: int | None = None
+) -> tuple[np.ndarray, np.ndarray]:
     """The features, and which rows OCR failed on (their text is unknown, not absent)."""
     out = np.zeros((len(paths), OCR_DIM), dtype=np.float32)
     failed = np.zeros(len(paths), dtype=bool)
@@ -146,7 +159,7 @@ def _ocr_features(paths: Sequence[Any], titles: Sequence[str]) -> tuple[np.ndarr
         elif key in reads:
             read = reads[key]
         else:
-            read = reads[key] = read_thumbnail(path)
+            read = reads[key] = read_thumbnail(path, decode)
         if read is FAILED:
             failed[i] = True
             continue
@@ -169,7 +182,10 @@ class OcrImageEncoder:
     reads_text = True
 
     def __init__(self, base: Any) -> None:
+        from .images import DECODE_VERSION
+
         self.base = base
+        self.decode = DECODE_VERSION  # models saved before this have none: version 1
         _engine()  # fail now, not halfway through training, if RapidOCR is missing
 
     @property
@@ -188,7 +204,9 @@ class OcrImageEncoder:
         self, paths: Sequence[Any], titles: Sequence[str] | None = None
     ) -> tuple[np.ndarray, np.ndarray]:
         emb, missing = self.base.transform(paths)
-        extra, failed = _ocr_features(paths, titles if titles is not None else [""] * len(paths))
+        extra, failed = _ocr_features(
+            paths, titles if titles is not None else [""] * len(paths), getattr(self, "decode", 1)
+        )
         missing = missing | failed  # an unread thumbnail's text is unknown: as a missing one
         extra[missing] = 0.0
         return np.concatenate([emb, extra], axis=1), missing

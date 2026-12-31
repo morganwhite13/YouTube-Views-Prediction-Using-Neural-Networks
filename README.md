@@ -560,6 +560,9 @@ says what to do about each problem. The usual messages:
   so for heavily filtered channels the two differ.
 * **Unseen categories:** a category no training video had is read as "unknown", which the model
   never saw in training; such predictions lean on the other inputs.
+* **Replaced thumbnails:** a thumbnail is downloaded once. If a creator later changes it on
+  YouTube, the stored file (and so every view count since) is the old image until
+  `ytviews thumbnails --overwrite` downloads them all again.
 * **Past live streams and premieres** are collected as ordinary uploads: once a broadcast ends,
   the API reports it like any video, and its age counts from when it was scheduled rather than
   from when it aired.

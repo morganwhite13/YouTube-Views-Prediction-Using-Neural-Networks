@@ -43,6 +43,8 @@ def thumbnail_dir_for(db_path: str | Path) -> Path:
 # version they were fitted with: a model saved before keeps reading images as it was trained.
 DECODE_VERSION = 2
 MIN_SIDE = 8  # pixels: a tracking pixel or a broken download is no thumbnail
+# YouTube's 4:3 thumbnail sizes (default, hqdefault, sddefault): only these are letterboxed
+YOUTUBE_FRAMES = {(120, 90), (480, 360), (640, 480)}
 
 
 def _normalise(img):
@@ -65,11 +67,15 @@ def _normalise(img):
     w, h = img.size
     if min(w, h) < MIN_SIDE:
         return None
-    if abs(w / h - 4 / 3) < 0.02:
-        band = max(1, round(h / 8))
+    if (w, h) in YOUTUBE_FRAMES:
+        band = h // 8
         lum = np.asarray(img.convert("L"), dtype=np.float32)
         bars = np.concatenate([lum[:band], lum[-band:]])
-        if bars.mean() < 16 and bars.std() < 8:  # black bars above and below a 16:9 picture
+        edge = max(2, band // 8)  # the picture's first rows just inside the bars
+        inside = np.concatenate([lum[band : band + edge], lum[h - band - edge : h - band]])
+        # black bars with a visible edge: a dark 4:3 picture (night sky, dark floor) has
+        # no edge where the bars would end, and is left whole
+        if bars.mean() < 16 and bars.std() < 8 and inside.mean() > bars.mean() + 16:
             img = img.crop((0, band, w, h - band))
     return img
 
