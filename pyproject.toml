@@ -43,7 +43,7 @@ gbm = ["lightgbm>=4.0"]
 plots = ["matplotlib>=3.7"]
 app = ["streamlit>=1.50"]  # chart sort= and width="stretch"
 api = ["fastapi>=0.110", "uvicorn>=0.29", "httpx>=0.27"]
-llm = ["anthropic>=1.0"]
+llm = ["anthropic>=2.25"]  # the first version checked to accept fallbacks and output_config
 faces = ["opencv-python-headless>=4.8,<5"]
 ocr = ["rapidocr-onnxruntime>=1.2"]  # thumbnail text features, models included
 onnx = ["onnxruntime>=1.17"]  # serve an exported model without PyTorch

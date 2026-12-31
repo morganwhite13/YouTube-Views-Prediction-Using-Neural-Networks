@@ -68,6 +68,10 @@ _SEPARATORS = re.compile(r"\s*([|:\-–])(?:\s*[|:\-–])+\s*")  # "A | | B": a 
 _FORMAT_SUFFIX = re.compile(
     r"\s+(?:review|tutorial|guide|explained|unboxing|tier list|ranked|reaction)$", re.IGNORECASE
 )
+# "Top 10 ...", "10 Tips ...", "Day 3 of ...": a list or a series, not a topic to wrap
+_LISTING = re.compile(r"^(?:top\s+\d+|\d+\s+[a-z]+s\b|day\s+\d+\s+of)\b", re.IGNORECASE)
+# trailing hashtags and emoji stay at the end of every variant, not inside a template
+_TRAILING_TAGS = re.compile(r"(?:\s+(?:#\w+|[^\w\s$€£!?.,:;'\"()&+-]+))+$")
 _SMALL_WORDS = {"a", "an", "and", "as", "at", "but", "by", "for", "in", "of", "on", "or", "the",
                 "to", "vs", "with"}  # fmt: skip
 
@@ -78,7 +82,7 @@ def _core(title: str) -> str:
     core = re.sub(r"[|:\-–]+\s*$", "", core)
     core = re.sub(r"\s+", " ", core)
     # a trailing "?" keeps a question a question, and a leading "-" before a number is a sign
-    core = re.sub(r"^(?:[\s!?.|:–]|-(?!\d))+", "", core).rstrip(" !.|-–:")
+    core = re.sub(r"^(?:[\s!?|:–]|\.{2,}|\.(?=\s)|-(?!\d))+", "", core).rstrip(" !.|-–:")
     return core or title.strip()
 
 
@@ -95,7 +99,8 @@ def _title_case(text: str) -> str:
     return " ".join(out)
 
 
-_ARTICLE = re.compile(r"^(?:the|a|an|my|this|our)\s+", re.I)
+# lower or title case only: an all-caps "THE" is emphasis ("I made THE BEST pizza")
+_ARTICLE = re.compile(r"^(?:[Tt]he|[Aa]n?|[Mm]y|[Tt]his|[Oo]ur)\s+")
 _TOPIC_TAIL = re.compile(
     r"\s+(?:for|in|over|after)\s+(?:\d+|a|an|one|two|three|a\s+few)\s+"
     r"(?:minutes?|hours?|days?|weeks?|months?|years?)\b.*$|\s+(?:every\s?day|daily)\s*$",
@@ -109,21 +114,30 @@ def _repeats(template: str, topic: str) -> bool:
     return bool(tail) and topic.lower().rstrip().endswith(tail)
 
 
-def rule_based_variants(title: str) -> list[str]:
+def rule_based_variants(title: str, language: str | None = None) -> list[str]:
     """Deterministic rewrites of a draft title.
 
     Topic templates are only applied to topics: a draft that is already a sentence or a
     question gets the templates that can wrap any title, plus the topic templates on what
     follows "I tried / built / spent ..." when it has that shape. Lower-case drafts also get
-    a title-cased version.
+    a title-cased version. The templates are English: a draft in another ``language`` gets
+    only the language-neutral variants (without episode numbers, one word emphasised).
     """
-    core = _title_case(_core(title))
+    if not re.search(r"\w", _FILLER.sub("", title)):
+        return []  # blank, or only filler ("(Official Video)", "Ep. 5"): no topic to wrap
+    tags = _TRAILING_TAGS.search(_core(title))
+    tail = tags.group(0) if tags else ""
+    english = not language or language.lower().startswith("en")
+    core = _core(title)[: len(_core(title)) - len(tail)].rstrip()
+    core = _title_case(core) if english else core  # title case is an English convention
     if not core.strip():
         return []  # nothing to rewrite (a blank draft)
-    out = [t.format(core=core) for t in _CLAUSE_TEMPLATES]
+    out = [t.format(core=core) for t in _CLAUSE_TEMPLATES] if english else []
     templates = _TOPIC_TEMPLATES
     topic = None
-    if _SENTENCE.match(core):
+    if not english or _LISTING.match(core):
+        pass  # no topic to put in a template
+    elif _SENTENCE.match(core):
         match = _FIRST_PERSON.match(core)
         if match:
             # "the iPhone 17 for 30 days" -> "iPhone 17": the templates wrap a topic
@@ -131,7 +145,9 @@ def rule_based_variants(title: str) -> list[str]:
             topic = _title_case(topic) if topic else None
             templates = [t for t in _TOPIC_TEMPLATES if not t.startswith("I ")]
     elif not _COMPARISON.search(core):
-        topic = _FORMAT_SUFFIX.sub("", core) or core
+        # "Minecraft - Ep 5 - Finale": the topic is the part before the first separator
+        head = re.split(r"\s+[|:\-–]\s+|:\s+", core, maxsplit=1)[0]
+        topic = _FORMAT_SUFFIX.sub("", head) or head
     if topic and not _COMPARISON.search(topic):
         # "X Challenge" + "{core} Challenge" would say it twice
         out += [t.format(core=topic) for t in templates if not _repeats(t, topic)]
@@ -140,9 +156,9 @@ def rule_based_variants(title: str) -> list[str]:
     if plain:
         i = max(plain, key=lambda j: len(words[j]))  # one emphasised word (the whole word)
         out.append(" ".join(words[:i] + [words[i].upper()] + words[i + 1 :]))
-    if core != title.strip():
+    if core + tail != title.strip():
         out.append(core)  # draft without episode numbers / brackets, or title-cased
-    out = [t.strip() for t in out]
+    out = [t.strip() + tail for t in out]
     return [t for t in dict.fromkeys(out) if t and len(t) <= 100 and t != title.strip()]
 
 
@@ -153,6 +169,7 @@ def claude_variants(
     category_id: str | None = None,
     n: int = 8,
     client=None,
+    language: str | None = None,
 ) -> list[str]:
     """Ask Claude for ``n`` alternative titles. Returns [] (with a warning) on any failure."""
     try:
@@ -166,9 +183,10 @@ def claude_variants(
         f"Draft title: {title}\n"
         + (f"Category: {category}\n" if category else "")
         + (f"Description: {description[:1500]}\n" if description else "")
+        + (f"Language: {language}\n" if language else "")
         + "\nKeep each title accurate to what the video is about (no bait the video can't "
         "deliver), under 70 characters, and varied in style: some curiosity-driven, some "
-        "specific/benefit-driven, some short and punchy."
+        "specific/benefit-driven, some short and punchy. Write them in the draft's language."
     )
     schema = {
         "type": "object",
@@ -177,7 +195,8 @@ def claude_variants(
         "additionalProperties": False,
     }
     try:
-        client = client or anthropic.Anthropic()
+        # a stalled request would hold /suggest or the planner for the SDK's 10 minutes x 3
+        client = client or anthropic.Anthropic(timeout=60.0, max_retries=1)
         response = client.beta.messages.create(
             model=CLAUDE_MODEL,
             max_tokens=4000,
@@ -227,12 +246,12 @@ def suggest_titles(
     sources: dict[str, str] = {video.title: "yours"}
     for t in extra or []:
         sources.setdefault(t, "yours")
-    for t in rule_based_variants(video.title):
+    for t in rule_based_variants(video.title, video.language):
         sources.setdefault(t, "rewrite")
     if use_llm:
         for t in claude_variants(
             video.title, description=video.description, category_id=video.category_id,
-            n=n_llm, client=client,
+            n=n_llm, client=client, language=video.language,
         ):  # fmt: skip
             sources.setdefault(t, "claude")
     ranked = predictor.compare_titles(replace(video), list(sources))

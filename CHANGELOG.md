@@ -660,6 +660,15 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - The model card, HTML report and dataset summary give the median per video (its newest
   snapshot), not per snapshot, and a likes or comments model's card gives that target's
   median rather than views'.
+- Title, thumbnail and grid comparisons score every version at one moment: an undated video
+  was scored at each version's own "now", so a minute or hour boundary could rank versions
+  by timing. Equal predictions keep the order given, the draft first.
+- Title suggestions: drafts that are only filler ("(Official Video)", "Ep. 5") get none;
+  ".NET" keeps its dot; hashtags and emoji stay at the end; "Top 10 ...", "10 Tips ..." and
+  "Day 3 of ..." aren't wrapped as topics; only the part before a separator is; an all-caps
+  "THE" is kept; a draft in another language gets no English templates, and Claude is told
+  the language. The Claude call times out after a minute with one retry, and the `llm` extra
+  needs anthropic 2.25 or later (the first checked to accept the options it sends).
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

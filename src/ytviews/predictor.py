@@ -295,6 +295,13 @@ class VideoInput:
         return min(gaps) if gaps else np.nan
 
 
+def _pinned(video: VideoInput) -> VideoInput:
+    """``video`` with one fixed "now": versions of it compared side by side are otherwise
+    each scored at their own moment, and an undated video's publish hour, weekday and gap can
+    change between them (a minute or hour boundary), which would rank them by timing."""
+    return video if video.as_of else replace(video, as_of=datetime.now(timezone.utc))
+
+
 @dataclass
 class Prediction:
     low: float
@@ -509,6 +516,7 @@ class Predictor:
         """Rank alternative thumbnails for the same video."""
         if not self.features.uses_thumbnails:
             raise ValueError("this model was trained without thumbnails")
+        base = _pinned(base)
         preds = self.predict([replace(base, thumbnail_path=str(p)) for p in paths])
         df = pd.DataFrame(
             {
@@ -519,10 +527,11 @@ class Predictor:
             }
         )
         df["vs_best"] = df["median"] / df["median"].max()
-        return df.sort_values("median", ascending=False).reset_index(drop=True)
+        return df.sort_values("median", ascending=False, kind="stable").reset_index(drop=True)
 
     def compare_titles(self, base: VideoInput, titles: list[str]) -> pd.DataFrame:
         """Rank alternative titles for the same video (an offline A/B test)."""
+        base = _pinned(base)
         preds = self.predict([replace(base, title=t) for t in titles])
         df = pd.DataFrame(
             {
@@ -533,7 +542,7 @@ class Predictor:
             }
         )
         df["vs_best"] = df["median"] / df["median"].max()
-        return df.sort_values("median", ascending=False).reset_index(drop=True)
+        return df.sort_values("median", ascending=False, kind="stable").reset_index(drop=True)
 
     def compare_grid(
         self, base: VideoInput, titles: list[str], thumbnails: list[str]
@@ -549,6 +558,7 @@ class Predictor:
         if not titles or not thumbnails:
             raise ValueError("give at least one title and one thumbnail")
         pairs = [(t, str(th)) for t in titles for th in thumbnails]
+        base = _pinned(base)
         preds = self.predict([replace(base, title=t, thumbnail_path=th) for t, th in pairs])
         df = pd.DataFrame(
             {
@@ -567,7 +577,7 @@ class Predictor:
         )
         df["interaction"] = np.exp(log_m - additive)
         df["vs_best"] = df["median"] / df["median"].max()
-        return df.sort_values("median", ascending=False).reset_index(drop=True)
+        return df.sort_values("median", ascending=False, kind="stable").reset_index(drop=True)
 
     def trajectory(
         self, base: VideoInput, days: tuple[float, ...] = (1, 3, 7, 14, 30, 90, 180, 365)
