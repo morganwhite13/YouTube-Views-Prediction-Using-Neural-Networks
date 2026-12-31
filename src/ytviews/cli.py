@@ -392,13 +392,14 @@ def train(
     cfg = dataclasses.replace(cfg, **{k: v for k, v in overrides.items() if v is not None})
     tuned: dict = {}
     if config is not None:
-        from .tune import tuned_mismatch
+        from .tune import test_from, tuned_mismatch
 
         tuned = json.loads(config.read_text(encoding="utf-8")).get("tuned_with", {})
         # the seed draws a channel / random split (time ignores it); so does the data
         now = {"split": split, "test_size": test_size, "target": target,
                "all_snapshots": all_snapshots, "split_seed": cfg.seed,
-               "videos": int(df["video_id"].nunique())}  # fmt: skip
+               "videos": int(df["video_id"].nunique()),
+               "test_from": test_from(df, split, test_size, cfg.seed)}  # fmt: skip
         said = tuned_mismatch(tuned, now)
         if said:
             typer.secho(
@@ -1759,7 +1760,7 @@ def tune(
 ) -> None:
     """Search hyperparameters on an inner validation split (the test set is never used)."""
     _check_split(split)
-    from .tune import save_config
+    from .tune import save_config, test_from
     from .tune import tune as run_tune
 
     df = _load_training_frame(db)
@@ -1769,8 +1770,8 @@ def tune(
     )  # fmt: skip
     # everything that decides which rows the tuning scored on, so `train` can warn on a mismatch
     save_config(best, out, split=split, test_size=test_size, split_seed=best.seed,
-                target="views", all_snapshots=True,
-                videos=int(df["video_id"].nunique()))  # fmt: skip
+                target="views", all_snapshots=True, videos=int(df["video_id"].nunique()),
+                test_from=test_from(df, split, test_size, best.seed))  # fmt: skip
     table.to_csv(out.with_suffix(".trials.csv"), index=False)
     typer.echo(table.head(5).to_string(index=False, float_format=lambda v: f"{v:.4g}"))
     typer.echo(f"\nBest config written to {out}; use it with `ytviews train --config {out}`")
@@ -2017,13 +2018,15 @@ def update(
 
         cfg = TrainConfig()
         if old.get("train_config"):
-            from .tune import config_from_dict, tuned_mismatch
+            from .tune import config_from_dict, test_from, tuned_mismatch
 
             cfg = config_from_dict(old["train_config"])
             said = tuned_mismatch(old.get("tuned_with") or {}, {
                 "split": old.get("split", "time"), "test_size": old.get("test_size", 0.2),
                 "target": old.get("target", "views"), "all_snapshots": True,
                 "split_seed": cfg.seed, "videos": int(df_all["video_id"].nunique()),
+                "test_from": test_from(df_all, old.get("split", "time"),
+                                       old.get("test_size", 0.2), cfg.seed),
             })  # fmt: skip
             if said:
                 typer.secho(f"Warning: the model's settings were tuned with {said}; this "

@@ -749,6 +749,11 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   promotes in that case.
 - The `update` gate notes when the candidate was trained with a random or channel split:
   its held-out videos aren't its newest, so the comparison isn't like for like.
+- `tune --split channel`: trials hold out whole channels for early stopping, as training does,
+  so the chosen config is picked under the setup it's trained in.
+- A tuned config records where a time split's test set starts. `train --config` and `update`
+  warn when it now starts earlier: older videos collected since (a new channel's back
+  catalogue) would put rows the tuning scored on into the test set.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

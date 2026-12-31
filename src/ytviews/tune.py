@@ -96,7 +96,9 @@ def tune(
         reg = NeuralRegressor(
             cfg, features.n_numeric, features.embed_dims, features.n_categories, features.age_stats
         )
-        reg.fit(x_aug, y_aug, groups=aug["video_id"].to_numpy(), augmented=augmented)
+        # held-out channels for a channel split, as training's members (pipeline._fit_regressor)
+        groups = aug["channel_id" if split == "channel" else "video_id"].to_numpy()
+        reg.fit(x_aug, y_aug, groups=groups, augmented=augmented)
         q = reg.predict_quantiles(x_val)
         mae = float(np.abs(q[:, reg.quantiles.index(0.5)] - y_val).mean())
         coverage = float(((y_val >= q[:, 0]) & (y_val <= q[:, -1])).mean())
@@ -120,6 +122,7 @@ def tune(
 def save_config(cfg: TrainConfig, path: str | Path, **tuned_with: Any) -> None:
     """Write the config; ``tuned_with`` (split, test_size) is recorded so `train` can warn if
     it is used with a different test set."""
+    tuned_with = {k: v for k, v in tuned_with.items() if v is not None}  # e.g. no test_from
     data = cfg.to_dict() | ({"tuned_with": tuned_with} if tuned_with else {})
     Path(path).write_text(json.dumps(data, indent=2), encoding="utf-8")
 
@@ -133,11 +136,28 @@ def tuned_mismatch(tuned: dict, now: dict) -> str | None:
     newest videos, which tuning never trained on, so its video count isn't compared.
     """
     now = dict(now)
+    differ = {}
+    # the test set's first publish time: older videos collected since (a new channel's back
+    # catalogue) move a time split's cutoff back into the rows tuning scored on
+    test_from = now.pop("test_from", None)
+    if (test_from is not None and tuned.get("test_from") is not None
+            and pd.Timestamp(test_from) < pd.Timestamp(tuned["test_from"])):  # fmt: skip
+        differ["test_from"] = (tuned["test_from"], test_from)
     if now.get("split") == "time":
         now.pop("split_seed", None)
         now.pop("videos", None)
-    differ = {k: (tuned[k], v) for k, v in now.items() if k in tuned and tuned[k] != v}
+    differ |= {k: (tuned[k], v) for k, v in now.items() if k in tuned and tuned[k] != v}
     return ", ".join(f"{k}={a} (now {b})" for k, (a, b) in differ.items()) or None
+
+
+def test_from(df: pd.DataFrame, split: str, test_size: float, seed: int) -> str | None:
+    """For a time split, the first publish time in its test set (ISO), else None."""
+    if split != "time" or df.empty:
+        return None
+    _, test = split_frame(df, split, test_size=test_size, seed=seed)
+    if not len(test):
+        return None
+    return pd.Timestamp(df["published_at"].iloc[test].min()).isoformat()
 
 
 def load_config(path: str | Path) -> TrainConfig:
