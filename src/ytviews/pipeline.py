@@ -277,7 +277,7 @@ def run_experiment(
               .to_numpy())  # fmt: skip
     latest_reference = regression_metrics(
         y_test[newest], q[newest, mid], (q[newest, 0], q[newest, -1])
-    )
+    ) | {"n_videos": len(newest)}  # how much the monitor can trust it
     if isinstance(reg, BlendedRegressor):
         q_nn = nn.predict_quantiles(x_test)
         results[NN_ONLY_NAME] = regression_metrics(y_test, q_nn[:, mid], (q_nn[:, 0], q_nn[:, -1]))

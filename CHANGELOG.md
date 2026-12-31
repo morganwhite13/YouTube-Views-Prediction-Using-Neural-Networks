@@ -761,6 +761,17 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - `export-onnx` on PyTorch older than 2.5 says it needs 2.5, instead of a TypeError.
 - `Predictor.predict([])` returns `[]` (was KeyError).
 - README: a model folder is loaded with pickle; only load folders you trust.
+- Drift monitor (`ytviews monitor`, and the retrain trigger in `update`):
+  - videos from channels first collected after training aren't scored (counted apart): a
+    new population, not drift, which raised "degraded" after adding competitors;
+  - a reference from a random or channel split gives "unclear" (not like for like) rather
+    than a retrain;
+  - new models record how many videos the reference came from; fewer than 30 isn't judged by;
+  - a NaN among too few new videos says "too few", not "degraded"; a NaN reference says so.
+- `update` remembers a retrain the keep-better gate kept out, and doesn't retrain for the same
+  alarm until 30 more new videos arrive (it retrained, and threw the result away, every run).
+  Checked and not changed: video age, since held-out error doesn't grow for young videos on
+  the README data (0.31–0.44 under a week, 0.50 overall).
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

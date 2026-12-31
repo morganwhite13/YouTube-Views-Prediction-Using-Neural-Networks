@@ -22,6 +22,8 @@ DEGRADED_RATIO = 1.25  # live MAE this much above the training-time test MAE -> 
 # Measured on the README data (a healthy model's held-out videos as the "new" ones): at the
 # 30-video minimum it raises a false alarm 5% of the time, whether new videos come one by one
 # or channel by channel (4.7% / 5.0%), under 1% from 60 videos. No other test is needed.
+# That treats the training-time error as exact: it needs as many held-out videos, too.
+MIN_VIDEOS = 30
 
 
 @dataclass
@@ -32,6 +34,8 @@ class MonitorResult:
     reference: dict[str, float] | None
     weekly: pd.DataFrame  # week, n, mae_log
     in_sample: bool = False  # some scored videos were in the model's training data
+    split: str = "time"  # how the reference was measured
+    new_channel_videos: int = 0  # not scored: from channels the model's data didn't have
 
     @property
     def verdict(self) -> str:
@@ -40,13 +44,24 @@ class MonitorResult:
         if not self.reference:
             return "no training-time reference to compare with"
         live, ref = self.live["mae_log"], self.reference["mae_log"]
-        if not (np.isfinite(live) and np.isfinite(ref)):  # NaN > 1.25 is False: not "healthy"
-            return "degraded: the error could not be measured (predictions not finite); retrain"
+        if not np.isfinite(ref):  # its own test predictions weren't numbers: a broken model
+            return ("degraded: the training-time error is not a number (the model's own test "
+                    "predictions weren't); retrain")  # fmt: skip
+        ref_n = self.reference.get("n_videos")
+        if ref_n is not None and ref_n < MIN_VIDEOS:
+            return f"the training-time error is from too few videos ({ref_n}) to judge by"
         if self.in_sample:
             return "not a fair test: the model was trained on some of these videos"
-        ratio = live / ref
-        if self.n_videos < 30:
+        if self.n_videos < MIN_VIDEOS:
             return f"too few new videos ({self.n_videos}) to judge; keep collecting"
+        if not np.isfinite(live):  # NaN > 1.25 is False: not "healthy"
+            return "degraded: the error could not be measured (predictions not finite); retrain"
+        ratio = live / ref
+        if self.split != "time":
+            # a random split's test error is optimistic (channels on both sides), a channel
+            # split's pessimistic (all unseen channels): neither is what new uploads face
+            return (f"unclear: live error is {ratio:.2f}x the training-time error, but that "
+                    f"was measured with a {self.split} split, not like for like")  # fmt: skip
         if ratio > DEGRADED_RATIO:
             return f"degraded: live error is {ratio:.2f}x the training-time error; retrain"
         return f"healthy: live error is {ratio:.2f}x the training-time error"
@@ -67,6 +82,15 @@ def monitor(
     df = add_channel_history(df)  # history may use any earlier video, old or new
     latest = df.sort_values("fetched_at").drop_duplicates("video_id", keep="last")
     new = latest[latest["published_at"] > since].reset_index(drop=True)
+    split = predictor.meta.get("split", "time")
+    # channels first collected after training are a new population, not drift: a time split's
+    # reference is mostly channels the model had (unknown training time: all count as known)
+    new_channel_videos = 0
+    if created:
+        known = set(df.loc[df["fetched_at"] <= _utc(created), "channel_id"])
+        fresh = ~new["channel_id"].isin(known)
+        new_channel_videos = int(fresh.sum())
+        new = new[~fresh].reset_index(drop=True)
     # newest-snapshot-per-video test error, as scored here; older models only have the
     # all-snapshot one
     reference = predictor.meta.get("monitor_reference") or predictor.meta.get("metrics", {}).get(
@@ -74,8 +98,9 @@ def monitor(
     )
     if new.empty:
         return MonitorResult(
-            since, 0, None, reference, pd.DataFrame(columns=["week", "n", "mae_log"])
-        )
+            since, 0, None, reference, pd.DataFrame(columns=["week", "n", "mae_log"]),
+            split=split, new_channel_videos=new_channel_videos,
+        )  # fmt: skip
     q = np.log1p(predictor.predict_frame(new))
     mid = predictor.regressor.quantiles.index(0.5)
     y = log_views(new["views"].to_numpy())
@@ -99,7 +124,13 @@ def monitor(
         in_sample = bool(since < trained_at and first_seen <= trained_at)
     else:
         in_sample = True
-    return MonitorResult(since, len(new), live, reference, weekly, in_sample)
+    return MonitorResult(since, len(new), live, reference, weekly, in_sample, split,
+                         new_channel_videos)  # fmt: skip
+
+
+def _utc(t) -> pd.Timestamp:
+    t = pd.Timestamp(t)
+    return t if t.tzinfo else t.tz_localize("UTC")
 
 
 def summary_dict(result: MonitorResult) -> dict[str, Any]:
@@ -109,6 +140,7 @@ def summary_dict(result: MonitorResult) -> dict[str, Any]:
         {
             "since": str(result.since),
             "new_videos": result.n_videos,
+            "new_channel_videos": result.new_channel_videos,
             "live": result.live,
             "training_time": result.reference,
             "verdict": result.verdict,

@@ -1598,6 +1598,9 @@ def monitor_cmd(
         typer.echo(json.dumps(summary_dict(result), indent=2, default=str))
         return
     typer.echo(f"Videos published after {result.since:%Y-%m-%d}: {result.n_videos}")
+    if result.new_channel_videos:
+        typer.echo(f"  (not scored: {result.new_channel_videos} from channels collected only "
+                   "after training, a new population rather than drift)")  # fmt: skip
     if result.live:
         live, ref = result.live, result.reference or {}
 
@@ -1849,6 +1852,21 @@ def report(
     typer.echo(path.read_text(encoding="utf-8"))
 
 
+def _note_declined(model: Path, new_videos: int) -> None:
+    """Record in the kept model's meta.json that a retrain was tried on ``new_videos`` new
+    videos and did worse (replaced atomically: a server may be reading it)."""
+    path = model / "meta.json"
+    try:
+        meta = json.loads(path.read_text(encoding="utf-8"))
+        meta["retrain_declined"] = {"at": datetime.now(timezone.utc).isoformat(),
+                                    "new_videos": int(new_videos)}  # fmt: skip
+        tmp = path.with_name(f".{path.name}.tmp")
+        tmp.write_text(json.dumps(meta, indent=2, default=str), encoding="utf-8")
+        tmp.replace(path)
+    except (OSError, ValueError):
+        pass
+
+
 def _reexport_onnx(model: Path, had_export: bool) -> None:
     """A retrained model has no ONNX export (an old one would be for the old network): make
     one again if the model had one, so a server on YTVIEWS_BACKEND=onnx picks it up."""
@@ -1916,7 +1934,7 @@ def update(
 ) -> None:
     """Routine upkeep in one go: refresh, enrich, check the model, retrain if needed, report."""
     _check_timezone(timezone)
-    from .monitor import monitor
+    from .monitor import MIN_VIDEOS, monitor
     from .predictor import Predictor
     from .store import VideoStore
 
@@ -1973,6 +1991,7 @@ def update(
     step("Checking the model")
     df_all = _load_training_frame(db)
     existing = None
+    watch = None  # the monitor result, when it ran
     old: dict = {}  # the current model's settings, reused for a retrain
     reason = "--retrain always" if retrain == "always" else None
     unloadable = False
@@ -2017,9 +2036,20 @@ def update(
             typer.echo("the model's meta.json has no created_at")
             reason = reason or "the model has no training time"
         elif existing.target == "views":
-            verdict = monitor(existing, df_all).verdict
+            watch = monitor(existing, df_all)
+            verdict = watch.verdict
             typer.echo(f"monitor: {verdict}")
-            if verdict.startswith("degraded"):
+            declined = existing.meta.get("retrain_declined") or {}
+            if (
+                verdict.startswith("degraded")
+                and declined
+                and watch.n_videos < declined.get("new_videos", 0) + MIN_VIDEOS
+            ):
+                # the last retrain for this alarm did worse and was dropped: the same videos
+                # would only repeat it
+                typer.echo(f"a retrain for this was tried and kept the current model; waiting "
+                           f"for {MIN_VIDEOS} more new videos")  # fmt: skip
+            elif verdict.startswith("degraded"):
                 reason = reason or verdict
         else:
             typer.echo(f"monitor skipped: the model predicts {existing.target}")
@@ -2086,6 +2116,8 @@ def update(
                 typer.echo(f"saved to {model} ({meta['elapsed_s']}s)")
             else:
                 shutil.rmtree(target_dir)
+                if watch is not None:  # remembered, so the next update doesn't redo it
+                    _note_declined(model, watch.n_videos)
                 why = (
                     "the retrained one did worse" if check.b_finite and np.isfinite(check.mae_b)
                     else "the retrained one gives predictions that are not numbers"
