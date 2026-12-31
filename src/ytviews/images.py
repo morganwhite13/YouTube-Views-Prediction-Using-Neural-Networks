@@ -48,7 +48,8 @@ def _open(path: Any):
             return img.convert("RGB")
     # DecompressionBombError (over twice Pillow's pixel limit) is not an OSError: without it,
     # one huge thumbnail stopped a whole training run instead of counting as unreadable
-    except (OSError, ValueError, TypeError, Image.DecompressionBombError):
+    # a corrupt PNG chunk raises SyntaxError, some truncated files EOFError
+    except (OSError, ValueError, TypeError, SyntaxError, EOFError, Image.DecompressionBombError):
         return None
 
 
@@ -94,7 +95,9 @@ def _cached_stats(path: Any) -> np.ndarray | None:
         pass
     img = _open(path)
     stats = None if img is None else image_stats(img)
-    if in_request():  # an upload's temporary file: never asked for again
+    # a failure isn't remembered: it may pass (too many open files under load), and a file
+    # that stays unreadable is cheap to try again
+    if in_request() or stats is None:  # an upload's temporary file: never asked for again
         return stats
     if len(_STATS_MEMO) >= _STATS_MEMO_MAX:
         _STATS_MEMO.clear()

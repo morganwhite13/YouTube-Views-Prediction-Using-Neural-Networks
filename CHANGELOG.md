@@ -699,6 +699,15 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   are skipped (existing databases are unchanged; the README's data has none).
 - `collect` stores channel stats 50 at a time as they arrive, so running out of quota keeps
   the batches already paid for.
+- Durations given in weeks (streams over a week, "P1W2DT3H") are read; they were blank.
+- The local quota budget counts timed-out and reset requests, which YouTube may have charged,
+  so it stops before the real quota rather than after.
+- A channel search that fails part-way on a server or network error keeps the channels from
+  the pages already paid for, as it did when quota ran out.
+- Thumbnails: a decoder error (SyntaxError, EOFError) makes an image unreadable rather than
+  stopping a training run; a failed read is tried again instead of being remembered for the
+  rest of the process; a download that isn't an image (an empty body, a proxy's page) isn't
+  saved, so the next run fetches it again.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

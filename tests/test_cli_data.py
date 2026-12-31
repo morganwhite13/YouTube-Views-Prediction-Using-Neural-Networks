@@ -60,9 +60,16 @@ def test_thumbnails_command_downloads_to_the_db_folder(fake_youtube, tmp_path, m
                 "UPDATE videos SET thumbnail_url = 'https://img.example/' || video_id"
             )
 
+    import io
+
+    from PIL import Image
+
+    jpeg = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(jpeg, "JPEG")  # a real image: other bodies aren't saved
+
     class Response:
         def read(self):
-            return b"jpeg"
+            return jpeg.getvalue()
 
         def __enter__(self):
             return self

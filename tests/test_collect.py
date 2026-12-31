@@ -99,17 +99,24 @@ def test_download_thumbnails_saves_good_ones_and_counts_failures(
                                    (f"https://img.example/{vid}.jpg", vid))  # fmt: skip
         bad = ids[0]
 
+        import io
+
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.new("RGB", (8, 8)).save(buf, "JPEG")  # a real image: other bodies aren't saved
+
         def urlopen(url, timeout):
             if bad in url:
                 raise OSError("404")
-            return _Response(b"jpeg bytes for " + url.encode())
+            return _Response(buf.getvalue())
 
         monkeypatch.setattr(urllib.request, "urlopen", urlopen)
         folder = tmp_path / "thumbs"
         assert download_thumbnails(store, folder, workers=2) == (len(ids) - 1, 1)
         assert not (folder / f"{bad}.jpg").exists()
         assert not list(folder.glob("*.part"))  # nothing half-written left behind
-        assert (folder / f"{ids[1]}.jpg").read_bytes().startswith(b"jpeg bytes")
+        assert (folder / f"{ids[1]}.jpg").read_bytes() == buf.getvalue()
         # already downloaded files are skipped; only the failed one is tried again
         assert download_thumbnails(store, folder, workers=2) == (0, 1)
         assert download_thumbnails(store, folder, workers=2, overwrite=True) == (len(ids) - 1, 1)

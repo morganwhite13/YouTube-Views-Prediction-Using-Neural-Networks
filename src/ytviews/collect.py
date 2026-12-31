@@ -224,7 +224,7 @@ def collect_search(
                 q, category_id=category_id, max_results=channels_per_query,
                 language=filters.get("language", "en"),  # as keep_video defaults
             )  # fmt: skip
-        except QuotaExceeded as exc:  # mid-query: sample the pages already paid for, then stop
+        except Exception as exc:  # mid-query: sample the pages already paid for, then stop
             found, stopped = getattr(exc, "channel_ids", None), exc
             if not found:
                 raise
@@ -304,6 +304,19 @@ def _is_network_error(exc: BaseException) -> bool:
     return isinstance(exc, OSError) and not isinstance(exc, urllib.error.HTTPError)
 
 
+def _is_image(data: bytes) -> bool:
+    import io
+
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            img.verify()
+        return True
+    except Exception:
+        return False
+
+
 def download_thumbnails(
     store: VideoStore, folder: str | Path, *, workers: int = 8, overwrite: bool = False
 ) -> tuple[int, int]:
@@ -329,6 +342,9 @@ def download_thumbnails(
             with urllib.request.urlopen(url, timeout=15) as resp:
                 data = resp.read()
             breaker.ok()
+            if not _is_image(data):  # an empty body or a proxy's HTML page: not saved, or it
+                log.debug("thumbnail %s: not an image", vid)  # would never be fetched again
+                return False
             # write then rename, so a failed write can't leave a truncated file that later runs
             # would skip as "already downloaded"
             tmp = folder / f"{vid}.jpg.part"

@@ -28,7 +28,7 @@ _TRANSPORT_MODULES = {"httplib2", "http", "ssl", "urllib3", "requests"}
 MAX_IDS_PER_CALL = 50
 
 _DURATION_RE = re.compile(
-    r"^P(?:(?P<days>\d+)D)?(?:T(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>\d+)S)?)?$"
+    r"^P(?:(?P<weeks>\d+)W)?(?:(?P<days>\d+)D)?(?:T(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>\d+)S)?)?$"
 )
 
 
@@ -45,7 +45,11 @@ def parse_duration(value: str | None) -> float | None:
         return None
     parts = {k: int(v) if v else 0 for k, v in match.groupdict().items()}
     return float(
-        parts["days"] * 86400 + parts["hours"] * 3600 + parts["minutes"] * 60 + parts["seconds"]
+        parts["weeks"] * 604800
+        + parts["days"] * 86400
+        + parts["hours"] * 3600
+        + parts["minutes"] * 60
+        + parts["seconds"]
     )
 
 
@@ -182,7 +186,9 @@ class YouTubeClient:
                 return response
             except Exception as exc:  # googleapiclient.errors.HttpError, socket errors, ...
                 status = http_status(exc)
-                if status is not None:  # it reached YouTube, which charges failed requests too
+                # YouTube charges failed requests too: one with a status reached it, and a
+                # timeout or reset may have (counted, so the budget stops before the real quota)
+                if status is not None or is_network_error(exc):
                     self.quota_used += cost
                 text = str(getattr(exc, "content", b"") or exc)
                 if status == 403 and ("quotaExceeded" in text or "dailyLimitExceeded" in text):
@@ -312,8 +318,9 @@ class YouTubeClient:
         for _ in range(SEARCH_MAX_PAGES):
             try:
                 resp = self._execute(self._service.search().list(**kwargs), COST_SEARCH)
-            except QuotaExceeded as exc:
+            except Exception as exc:
                 # pages already read were paid for: the caller can still sample their channels
+                # (quota running out, or a server or network error that outlasted the retries)
                 exc.channel_ids = list(found)[:max_results]
                 raise
             before = len(found)
