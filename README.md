@@ -547,6 +547,15 @@ says what to do about each problem. The usual messages:
   earlier uploads: each counts with its last snapshot from before the video went up, but with a
   single snapshot that count is from later, so the history looks a little more predictive in
   training than it is for a draft.
+* **Metadata is as last fetched:** title, description, tags, captions and thumbnail are the
+  video's current ones, so a video retitled or given captions after it took off trains as if it
+  had them from the start.
+* **History covers stored uploads only:** a channel's earlier uploads and the gap since the last
+  one come from the videos in the store, and collection filters by language and views (and the
+  trending source samples only hits). At prediction the live context uses all recent uploads,
+  so for heavily filtered channels the two differ.
+* **Unseen categories:** a category no training video had is read as "unknown", which the model
+  never saw in training; such predictions lean on the other inputs.
 * **Not yet run on real data in this repo:** the numbers above are synthetic (this repo has no
   API key). `ytviews benchmark` produces the real ones. Pretrained encoders
   (sentence-transformers, CLIP) are wired in and tested with stand-ins, but the bundled results
