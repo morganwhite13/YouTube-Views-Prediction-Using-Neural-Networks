@@ -142,13 +142,19 @@ def _history_as_of_publish(df: pd.DataFrame, latest: pd.DataFrame, window: int) 
                       g["published_at"].iloc[0].to_datetime64())  # fmt: skip
     day = np.timedelta64(1, "D")
     cols = {k: [] for k in ("video_id", "hist_median", "hist_mean", "hist_std", "hist_max",
-                            "hist_log_age")}  # fmt: skip
+                            "hist_log_age", "gap_days", "hist_count")}  # fmt: skip
+    same = np.timedelta64(round(SAME_UPLOAD_DAYS * 86400), "s")
     for _, g in latest.groupby("channel_id", sort=False):
         ids = g["video_id"].tolist()
         pubs = g["published_at"].to_numpy("datetime64[ns]")
         for i, vid in enumerate(ids):
             lv, la = [], []
-            for u in ids[max(0, i - window) : i]:
+            # earlier uploads only: one within SAME_UPLOAD_DAYS is a twin of this video (the
+            # same time, or dates without times), as at prediction (history_from_recent)
+            j = int(np.searchsorted(pubs, pubs[i] - same, side="left"))
+            cols["gap_days"].append((pubs[i] - pubs[j - 1]) / day if j else np.nan)
+            cols["hist_count"].append(float(min(j, window)))
+            for u in ids[max(0, j - window) : j]:
                 fetched, views, published = snaps[u]
                 k = np.searchsorted(fetched, pubs[i], side="right") - 1
                 k = max(k, 0)  # nothing that old: the earliest snapshot
@@ -183,12 +189,9 @@ def add_channel_history(df: pd.DataFrame, window: int = HISTORY_WINDOW) -> pd.Da
     )
     # No channel id (e.g. an old import): no history, rather than one shared "" channel
     latest = latest[latest["channel_id"].fillna("").astype(str) != ""]
+    # with gap_days, the days since the channel's previous upload: uploading again soon may
+    # split the audience, a long break may lose it
     hist = _history_as_of_publish(df, latest, window)
-    grouped = latest.groupby("channel_id", sort=False)
-    # days since the channel's previous upload: uploading again soon may split the audience,
-    # a long break may lose it
-    hist["gap_days"] = (grouped["published_at"].diff().dt.total_seconds() / 86400).to_numpy()
-    hist["hist_count"] = grouped.cumcount().clip(upper=window).astype(float).to_numpy()
     df = df.drop(columns=[c for c in hist.columns if c != "video_id" and c in df], errors="ignore")
     df = df.merge(hist, on="video_id", how="left")
 

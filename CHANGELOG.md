@@ -737,6 +737,10 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - With `--split channel`, each network member's early-stopping and range-calibration rows
   are whole held-out channels, as the evaluation's are, rather than random videos from
   channels the member trained on. (Time splits, the default and the README's, are as before.)
+- Uploads published together (the same time, or a CSV with dates but no times) are no longer
+  each other's channel history or "days since the last upload" (0) in training. At
+  prediction an upload within an hour is the video itself, so training now matches. (The
+  README data has no such pairs: its features are unchanged.)
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
