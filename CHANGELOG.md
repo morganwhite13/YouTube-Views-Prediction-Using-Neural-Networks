@@ -678,6 +678,12 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   publish time, and its prediction for that, which is what reviews compare with.
 - A plan's JSON (`/plan`, `ytviews plan --json`) has no NaN: a missing skip cost or a 0/0
   ratio is null rather than an API error.
+- `ytviews schedule` scores each day with the gap since the last upload as it will be that
+  day (it used the first day's for all of them), and assigns days for the most total views,
+  as its help says and as `calendar` does, rather than the most total log-views.
+- `calendar` with no day far enough after the last upload says so, instead of a KeyError.
+- A plan reads a draft's naive publish time as local to the plan's time zone, as the other
+  planners do, and its publish-time grid starts from the same moment as its predictions.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

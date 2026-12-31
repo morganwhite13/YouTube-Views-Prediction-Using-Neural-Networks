@@ -144,6 +144,11 @@ def make_plan(
     # then changes only the hour and day, and the uplift credits it to "publish time"
     # one "now" for every prediction below: an undated draft's versions would otherwise each
     # be scored at their own moment, and a minute or hour boundary would rank them by timing
+    if video.published_at is not None and video.published_at.tzinfo is None:
+        from zoneinfo import ZoneInfo  # a naive time is local, as publish_times reads it
+
+        video = replace(video, published_at=video.published_at.replace(
+            tzinfo=ZoneInfo(timezone_name)))  # fmt: skip
     given_as_of = video.as_of
     raw = _pinned(video)
     video = raw.with_fixed_gap()
@@ -165,7 +170,10 @@ def make_plan(
         improved = replace(video, **options)
         ranked_thumbs = predictor.compare_thumbnails(improved, candidates)
 
-    slots = predictor.publish_times(improved, timezone_name)
+    # the slots start from the pinned now (a given as_of may be an old snapshot's: then from
+    # the real clock, as before), so the grid's first day and the predictions agree
+    slots = predictor.publish_times(improved, timezone_name,
+                                    start=raw.as_of if given_as_of is None else None)  # fmt: skip
     best_slot = slots.loc[slots["median"].idxmax()]
     options["published_at"] = best_slot["published_at"].to_pydatetime()
 
@@ -352,10 +360,12 @@ def schedule(
 ) -> pd.DataFrame:
     """Spread several planned videos over the coming days, at most one upload per day.
 
-    Each video gets its best hour on each candidate day, then the days are assigned to
-    maximise the total predicted log-views (an exact assignment, not first come first served).
-    The horizon grows to one day per video if there are more videos than ``days``. The model
-    does not know about one upload stealing views from another; "one per day" is the guard.
+    Each video gets its best hour on each candidate day, scored with the gap since the
+    channel's last upload as it will be then, and the days are assigned to maximise the total
+    predicted views (an exact assignment, not first come first served). The horizon grows to
+    one day per video if there are more videos than ``days``. The other planned videos don't
+    count as uploads here, neither for the gap nor for stealing views ("one per day" is the
+    guard); :func:`calendar` plans with the gaps between them.
     """
     from scipy.optimize import linear_sum_assignment
 
@@ -376,12 +386,21 @@ def schedule(
         grid["day"] = [(d - dates.iloc[0]).days for d in dates]
         grids.append(grid[grid["day"] < n_days])
     best = [g.loc[g.groupby("day")["median"].idxmax()].set_index("day") for g in grids]
-    value = np.array([np.log1p(b["median"].reindex(range(n_days)).to_numpy()) for b in best])
+    # the grids hold the gap at their first slot; a video put on day 6 waits 6 more days
+    for i, b in enumerate(best):
+        v = videos[i] if videos[i].as_of is not None else replace(videos[i], as_of=start)
+        b["median"] = [p.median for p in predictor.predict(
+            [replace(v.with_fixed_gap(t), published_at=t) for t in b["published_at"]])]  # fmt: skip
+    # most total views (as calendar): a sum of log-views would trade a big video's views
+    # for a small one's
+    value = np.array([b["median"].reindex(range(n_days)).fillna(-np.inf).to_numpy()
+                      for b in best])  # fmt: skip
+    value[~np.isfinite(value)] = -1e18
     rows, cols = linear_sum_assignment(-value)
     out = []
     for i, d in zip(rows, cols, strict=True):
         slot = best[i].loc[d]
-        own_best = grids[i]["median"].max()
+        own_best = best[i]["median"].max()
         out.append({
             "title": videos[i].title,
             "published_at": slot["published_at"],
@@ -487,6 +506,9 @@ def calendar(
                         g = gap(t, when(k, d))
                         keys.append((j, e, k, d))
                         inputs.append(replace(video, published_at=t, days_since_last_upload=g))
+    if not inputs:
+        raise ValueError(f"no day in the {n_days} days is {min_gap_days}+ days after the last "
+                         "upload; plan over more days")  # fmt: skip
     preds = predictor.predict(inputs)
     pred_of = dict(zip(keys, preds, strict=True))
     first_score = np.full((n, nd), -np.inf)
