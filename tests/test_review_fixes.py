@@ -140,7 +140,8 @@ def test_clip_marks_unreadable_images_missing_and_does_not_cache_them(monkeypatc
     assert (feats[0] == 1).all() and (feats[1] == 0).all()
     from ytviews.cache import EmbeddingCache
 
-    with EmbeddingCache("fake") as c:
+    # the namespace carries the decode version (round 128)
+    with EmbeddingCache(images._namespace("fake", images.DECODE_VERSION)) as c:
         assert c.size() == 1  # only the readable image was cached
     images._MODEL_CACHE.clear()
 

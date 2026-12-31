@@ -211,8 +211,9 @@ def test_faces_of_an_image_that_became_unreadable_are_missing_not_zero(tmp_path,
 
     # the remembered statistics still match it (as when the swap lands between two reads)
     os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-    old_key = (str(path), stat.st_mtime_ns, stat.st_size)
-    images._STATS_MEMO[(str(path), stat.st_mtime_ns, path.stat().st_size)] = images._STATS_MEMO[
+    v = images.DECODE_VERSION  # the memo key's last part (round 128)
+    old_key = (str(path), stat.st_mtime_ns, stat.st_size, v)
+    images._STATS_MEMO[(str(path), stat.st_mtime_ns, path.stat().st_size, v)] = images._STATS_MEMO[
         old_key
     ]
     out, missing = enc.transform([str(path)])

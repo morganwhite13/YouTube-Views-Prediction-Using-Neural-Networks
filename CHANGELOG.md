@@ -799,6 +799,15 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
 - A channel that has hidden its subscriber count is no longer given an estimate from its old
   visible snapshots: the count stays unknown, as the model's missing flag expects.
 - README: past live streams and premieres are collected as ordinary uploads (a limitation).
+- Thumbnails are read as they look: upright (EXIF orientation), 16-bit and float images
+  scaled to 8 bits (they came out pure white or black), transparency flattened on white (it
+  was black), and images under 8 pixels a side counted as missing. YouTube's stored "high"
+  thumbnail is a 4:3 frame with black bars around a 16:9 picture; the bars are cropped, so
+  training thumbnails read like the 16:9 draft a creator uploads. The API's uploads go
+  through the same step. Models trained before keep the old reading (the encoder records
+  its decode version) and their embedding caches stay valid.
+- CLIP decodes and encodes thumbnails 64 at a time (a cold cache held every image decoded at
+  once), and an image the model rejects is counted as missing instead of stopping the run.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

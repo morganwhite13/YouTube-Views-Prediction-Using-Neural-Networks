@@ -188,10 +188,16 @@ def _decode_image(b64: str) -> bytes:
             )
         try:
             # Decode it all now (verify() checks almost nothing in a JPEG, so a truncated one
-            # used to fail later) and pass on a clean PNG of the same pixels.
-            rgb = img.convert("RGB")
+            # used to fail later) and pass on a clean PNG of the same pixels, read as the
+            # encoders read files (upright, transparency on white: a plain RGB convert loses
+            # both, and the orientation tag isn't in the PNG)
+            from .images import _normalise
+
+            rgb = _normalise(img)
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(422, "thumbnail_base64 is not a readable image") from exc
+    if rgb is None:
+        raise HTTPException(422, "thumbnail_base64 is too small to be a thumbnail")
     out = io.BytesIO()
     rgb.save(out, format="PNG")
     return out.getvalue()

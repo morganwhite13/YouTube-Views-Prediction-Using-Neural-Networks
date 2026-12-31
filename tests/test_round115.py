@@ -69,6 +69,9 @@ def test_a_decoder_error_is_unreadable_not_fatal(tmp_path, monkeypatch, error):
         def convert(self, mode):
             raise error  # what some corrupt PNG chunks and truncated files raise in Pillow
 
+        def __getattr__(self, name):  # load, getexif, mode...: since round 128 the decode
+            raise error  # step reads more of the image than convert
+
     monkeypatch.setattr(Image, "open", lambda p: Broken())
     assert images._open(path) is None  # was raised, stopping a training run
 
@@ -78,9 +81,9 @@ def test_a_failed_read_is_not_remembered(tmp_path, monkeypatch):
     Image.new("RGB", (8, 8)).save(path)
     real, calls = images._open, []
 
-    def flaky(p):
+    def flaky(p, *args):  # round 128 passes the decode version
         calls.append(p)
-        return None if len(calls) == 1 else real(p)  # e.g. too many open files, once
+        return None if len(calls) == 1 else real(p, *args)  # e.g. too many open files, once
 
     monkeypatch.setattr(images, "_open", flaky)
     images._STATS_MEMO.clear()
