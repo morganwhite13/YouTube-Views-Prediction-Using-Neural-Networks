@@ -790,6 +790,15 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
     an error (it was predicted as if there were no thumbnail);
   - `schedule` and `calendar` say a file isn't a UTF-8 CSV rather than a traceback.
 - Title terms (channel report, digest) skip a video with no title rather than crashing.
+- Stores made by older versions: timestamps saved with an offset, a "Z" or no zone are
+  rewritten in UTC once on opening (latest snapshots are picked by comparing the text, so a
+  `+05:00` snapshot could beat a later one). An unreadable stored time no longer becomes a
+  video's "latest" snapshot and drops it. Channel fetch times are now saved in UTC too.
+- `import-legacy` also leaves out a snapshot with more views than one fetched after it (a
+  misdated file showed views falling over time).
+- A channel that has hidden its subscriber count is no longer given an estimate from its old
+  visible snapshots: the count stays unknown, as the model's missing flag expects.
+- README: past live streams and premieres are collected as ordinary uploads (a limitation).
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
