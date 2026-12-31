@@ -690,6 +690,15 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   different times aren't side by side ("vs model" already allows for age).
 - The digest keeps a channel snapshot taken in the same collection run as its videos (up to
   an hour after them); it was dropped as "after the period", blanking the subscriber line.
+- `refresh` no longer spends every run's quota first on videos the API stopped returning
+  (deleted, private, views hidden): they are sorted by when they were last asked for, so
+  the next run carries on with the live videos behind them.
+- One collection run stores one snapshot per video: a video on several trending charts, or a
+  refresh straight after a collect, added near-identical snapshots minutes apart that
+  weighted it several times in training. Snapshots within 10 minutes of one already stored
+  are skipped (existing databases are unchanged; the README's data has none).
+- `collect` stores channel stats 50 at a time as they arrive, so running out of quota keeps
+  the batches already paid for.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

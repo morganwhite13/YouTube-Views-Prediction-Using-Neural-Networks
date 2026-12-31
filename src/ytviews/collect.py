@@ -78,8 +78,11 @@ def collect_channels(
             )
     if not channel_ids:
         return 0
-    channels = client.channels(channel_ids)
-    store.upsert_channels(channels)
+    channels = []
+    for i in range(0, len(channel_ids), BATCH):  # stored as they come: quota running out
+        batch = client.channels(channel_ids[i : i + BATCH])  # keeps the batches paid for
+        store.upsert_channels(batch)
+        channels += batch
     total = 0
     for i, ch in enumerate(channels, 1):
         if not ch.get("uploads_playlist"):
@@ -250,7 +253,12 @@ def refresh(client: YouTubeClient, store: VideoStore, include_channels: bool = T
             store.upsert_channels(client.channels(channel_ids[i : i + BATCH]))
     ids, n = store.video_ids_stalest_first(), 0
     for i in range(0, len(ids), BATCH):
-        n += store.upsert_videos(client.videos(ids[i : i + BATCH]), source="refresh")
+        asked = ids[i : i + BATCH]
+        got = client.videos(asked)
+        n += store.upsert_videos(got, source="refresh")
+        # deleted, private or hidden: sorted behind the others next time, not first again
+        returned = {v["video_id"] for v in got if v.get("views") is not None}
+        store.mark_checked([v for v in asked if v not in returned], datetime.now(timezone.utc))
     missing = store.known_channel_ids_without_stats()
     if missing:
         store.upsert_channels(client.channels(missing))

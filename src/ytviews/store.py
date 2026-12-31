@@ -17,6 +17,10 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+# Snapshots of a video closer together than this are one collection run (a video on several
+# trending charts, a refresh straight after a collect): the first is kept.
+SAME_RUN_SECONDS = 600
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS videos (
     video_id TEXT PRIMARY KEY,
@@ -65,6 +69,11 @@ CREATE TABLE IF NOT EXISTS channel_stats (
     PRIMARY KEY (channel_id, fetched_at)
 );
 CREATE INDEX IF NOT EXISTS idx_videos_channel ON videos(channel_id);
+-- Videos a refresh asked for and got nothing back (deleted, private, views hidden): when.
+CREATE TABLE IF NOT EXISTS video_checks (
+    video_id TEXT PRIMARY KEY,
+    checked_at TEXT NOT NULL
+);
 -- When a channel's uploads were last collected (channel stats alone don't count).
 CREATE TABLE IF NOT EXISTS channel_uploads (
     channel_id TEXT PRIMARY KEY,
@@ -168,11 +177,20 @@ class VideoStore:
                     f"VALUES ({','.join('?' * len(VIDEO_COLUMNS))}) " + conflict,
                     [row[c] for c in VIDEO_COLUMNS],
                 )
+                when = _utc_iso(rec["fetched_at"])
+                if self.conn.execute(  # one snapshot per collection run (several charts, a
+                    # refresh straight after a collect): repeats would weight it in training
+                    "SELECT 1 FROM video_stats WHERE video_id = ? AND fetched_at != ? AND "
+                    "ABS(julianday(fetched_at) - julianday(?)) * 86400 < ?",
+                    (rec["video_id"], when, when, SAME_RUN_SECONDS),
+                ).fetchone():
+                    n += 1
+                    continue
                 self.conn.execute(
                     "INSERT OR REPLACE INTO video_stats VALUES (?,?,?,?,?)",
                     (
                         rec["video_id"],
-                        _utc_iso(rec["fetched_at"]),
+                        when,
                         rec["views"],
                         rec.get("likes"),
                         rec.get("comments"),
@@ -214,12 +232,23 @@ class VideoStore:
     def video_ids_stalest_first(self) -> list[str]:
         """Video ids, those refreshed longest ago first (never refreshed: first of all), so a
         refresh cut short by quota carries on where the last one stopped."""
+        # a video the API no longer returns counts as refreshed when it was last asked for:
+        # otherwise it never gets a newer snapshot and every run spends its quota on it first
         rows = self.conn.execute(
-            "SELECT v.video_id FROM videos v LEFT JOIN video_stats s USING (video_id) "
-            "GROUP BY v.video_id ORDER BY MAX(s.fetched_at) IS NOT NULL, MAX(s.fetched_at), "
-            "v.video_id"
+            "SELECT v.video_id, MAX(COALESCE(MAX(s.fetched_at), ''), COALESCE(c.checked_at, '')) "
+            "AS last FROM videos v LEFT JOIN video_stats s USING (video_id) "
+            "LEFT JOIN video_checks c USING (video_id) "
+            "GROUP BY v.video_id ORDER BY last, v.video_id"
         )
         return [r[0] for r in rows]
+
+    def mark_checked(self, video_ids: Iterable[str], checked_at: datetime | str) -> None:
+        """Record that a refresh asked for these videos and got no snapshot back."""
+        when = _utc_iso(checked_at)
+        with self.conn:
+            self.conn.executemany(
+                "INSERT OR REPLACE INTO video_checks VALUES (?, ?)", [(v, when) for v in video_ids]
+            )
 
     def thumbnail_urls(self) -> dict[str, str]:
         rows = self.conn.execute(
