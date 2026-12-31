@@ -2058,6 +2058,8 @@ def update(
                 )
             else:
                 typer.echo("no held-out videos the current model hasn't seen; can't compare")
+            if check.note:
+                typer.secho(f"Note: {check.note}", fg="yellow")
             if should_promote(check):
                 _promote(target_dir, model)
                 typer.echo(f"saved to {model} ({meta['elapsed_s']}s)")

@@ -14,6 +14,7 @@ videos, so the difference in their errors is far less noisy than either error al
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -24,6 +25,9 @@ from .features import add_channel_history, log_views
 from .predictor import Predictor
 
 MIN_VIDEOS = 30  # fewer than this and the comparison says too little to act on
+# Resampling channels needs a few of them: with 2 a resample is one of 3 means, and with 1
+# every resample is the whole sample, an interval of one point. Below this, no interval.
+MIN_CHANNELS = 5
 
 
 @dataclass
@@ -48,6 +52,8 @@ class Comparison:
             return "could not be scored (some predictions are missing or not finite)"
         if self.n < MIN_VIDEOS:
             return f"too few shared videos ({self.n}) to tell them apart"
+        if not (np.isfinite(self.ci_low) and np.isfinite(self.ci_high)):
+            return f"too few channels to tell them apart (fewer than {MIN_CHANNELS})"
         if self.ci_high < 0:
             return f"{self.name_b} is better"
         if self.ci_low > 0:
@@ -98,10 +104,22 @@ def paired_comparison(
         return Comparison(name_a, name_b, 0, np.nan, np.nan, np.nan, np.nan)
     d = err_b - err_a
     rng = np.random.default_rng(seed)
-    if groups is not None and len(set(groups)) > 1:
+    if groups is not None:
         codes, _ = pd.factorize(pd.Series(groups).fillna(""))  # no channel: one group
         sums, counts = np.bincount(codes, d), np.bincount(codes)
         k = len(counts)
+        if k < MIN_CHANNELS:  # videos of one channel share their errors: resampling them
+            # instead would make the interval too narrow (see above)
+            return Comparison(
+                name_a,
+                name_b,
+                n,
+                float(err_a.mean()),
+                float(err_b.mean()),
+                np.nan,
+                np.nan,
+                f"{k} channel(s): too few for an interval",
+            )
         boot = np.concatenate([
             sums[p].sum(axis=1) / counts[p].sum(axis=1)  # the mean over the videos drawn
             for p in (rng.integers(0, k, size=(min(4096, n_boot - i), k))
@@ -202,7 +220,20 @@ def gate_candidate(current: Predictor, candidate_dir: str | Path, df: pd.DataFra
     out = paired_comparison(y, pred_current, pred_candidate, *names,
                             groups=rows["channel_id"].to_numpy())  # fmt: skip
     out.b_finite = finite
+    split = _split_of(candidate_dir)
+    if split not in (None, "time"):  # a random split's training rows are partly newer
+        out.note = " ".join(filter(None, [out.note, (
+            f"the candidate was trained with a {split} split, so its held-out videos aren't "
+            "its newest: the comparison is not like for like"
+        )]))  # fmt: skip
     return out
+
+
+def _split_of(model_dir: str | Path) -> str | None:
+    try:
+        return json.loads((Path(model_dir) / "meta.json").read_text(encoding="utf-8")).get("split")
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 def should_promote(result: Comparison) -> bool:

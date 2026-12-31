@@ -741,6 +741,14 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   each other's channel history or "days since the last upload" (0) in training. At
   prediction an upload within an hour is the video itself, so training now matches. (The
   README data has no such pairs: its features are unchanged.)
+- Model comparisons (`compare-models`, the `update` gate) give no interval over fewer than 5
+  channels, and say "too few channels" rather than a verdict. With one channel (or missing
+  and empty channel ids, which count as one) the interval was a single point or came from
+  resampling videos, which is too narrow: a candidate a hair worse was rejected as "clearly
+  worse". The gate, which replaces the model unless the candidate is clearly worse, now
+  promotes in that case.
+- The `update` gate notes when the candidate was trained with a random or channel split:
+  its held-out videos aren't its newest, so the comparison isn't like for like.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

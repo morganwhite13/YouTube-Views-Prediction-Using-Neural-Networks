@@ -25,7 +25,8 @@ def test_one_channels_errors_count_once_not_per_video():
     groups = np.array(["big"] * 50 + ["small"] * 30)
     assert paired_comparison(y, a, b).verdict == "A is better"  # per video, as before
     by_channel = paired_comparison(y, a, b, groups=groups)
-    assert by_channel.verdict == "no significant difference"
+    # two channels are too few to resample (round 121): no verdict either way
+    assert by_channel.verdict.startswith("too few channels")
     assert by_channel.n == 80 and by_channel.mae_a == pytest.approx(
         paired_comparison(y, a, b).mae_a
     )

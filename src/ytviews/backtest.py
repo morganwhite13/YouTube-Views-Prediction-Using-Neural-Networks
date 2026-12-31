@@ -74,7 +74,9 @@ def backtest(
     cutoff could not have seen, so the folds can be optimistic. Measured on the README data:
     training only on snapshots fetched by each test window's end (half the rows) moved the
     blend's mean error from 0.556 to 0.559 and the network's from 0.569 to 0.571, within the
-    fold-to-fold noise."""
+    fold-to-fold noise. The channel features (history, average views, video count) are built
+    once from the whole frame, so they too come from the newest channel fetch, not one taken
+    at the cutoff; that measurement kept them as they are, so it doesn't cover them."""
     config = replace(config or TrainConfig(), ensemble=(config.ensemble if config else 2))
     df = add_channel_history(df).reset_index(drop=True)
     edges, before = fold_edges(df, folds, start)
