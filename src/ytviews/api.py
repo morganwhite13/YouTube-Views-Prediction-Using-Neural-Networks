@@ -28,6 +28,7 @@ import base64
 import binascii
 import hmac
 import io
+import json
 import logging
 import math
 import os
@@ -63,6 +64,8 @@ log = logging.getLogger(__name__)
 RELOAD_SETTLE_S = 2.0
 
 MAX_THUMBNAIL_BYTES = 2_000_000
+# a request body: /plan's draft and five alternative thumbnails in base64, plus text
+MAX_BODY_BYTES = 6 * (MAX_THUMBNAIL_BYTES * 4 // 3 + 4) + 1_000_000
 # A small, highly compressible PNG can declare an enormous image that is only decoded
 # later; YouTube thumbnails are at most 1280x720, so anything far beyond that is refused.
 MAX_THUMBNAIL_PIXELS = 4096 * 4096
@@ -77,7 +80,9 @@ class Video(BaseModel):
     tags: list[Annotated[str, Field(max_length=100)]] = Field([], max_length=100)
     category_id: str = Field("24", max_length=10, description="YouTube category id, e.g. 20")
     duration_s: float | None = Field(None, ge=0, le=86_400 * 2)
-    published_at: datetime | None = Field(None, description="Between 2005 and 2100")
+    published_at: datetime | None = Field(
+        None, description="Between 2005 and 2100; give a UTC offset (without one it is read as UTC)"
+    )
     age_days: float = Field(7.0, gt=0, le=3650, description="Predict views N days after upload")
     channel_video_count: float | None = Field(None, ge=0, le=1e7)
     channel_total_views: float | None = Field(None, ge=0, le=1e13)
@@ -259,12 +264,14 @@ def create_app(
             raise HTTPException(401, "missing or wrong X-API-Key header")
 
     api = FastAPI(
+        default_response_class=_strict_json_class(),
         title="ytviews",
         version=__version__,
         description="Predict YouTube views (with uncertainty) before you publish.",
         **({} if docs else {"docs_url": None, "redoc_url": None, "openapi_url": None}),
     )
     protected = [Depends(require_key)]
+    api.add_middleware(_BodyLimit, limit=MAX_BODY_BYTES)
 
     @api.exception_handler(RequestValidationError)
     async def _invalid(request, exc):
@@ -520,6 +527,72 @@ def create_app(
         return out
 
     return api
+
+
+def _null_safe(x: Any) -> Any:
+    """``x`` with non-finite floats as null: strict JSON has no Infinity or NaN."""
+    if isinstance(x, float) and not math.isfinite(x):
+        return None
+    if isinstance(x, dict):
+        return {k: _null_safe(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_null_safe(v) for v in x]
+    return x
+
+
+def _strict_json_class():
+    from fastapi.responses import JSONResponse
+
+    class StrictJSON(JSONResponse):
+        """A NaN or infinity anywhere in a response (a model's stored metrics, an overflowing
+        prediction) is null, not a 500 from json.dumps(allow_nan=False)."""
+
+        def render(self, content: Any) -> bytes:
+            return super().render(_null_safe(content))
+
+    return StrictJSON
+
+
+class _BodyLimit:
+    """Refuses a request body over ``limit`` bytes with 413, before it is read and parsed
+    (and before the API key is checked): field limits only apply once it is all in memory."""
+
+    def __init__(self, app, limit: int) -> None:
+        self.app, self.limit = app, limit
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        headers = dict(scope.get("headers") or [])
+        length = headers.get(b"content-length")
+        if length is not None and length.isdigit() and int(length) > self.limit:
+            return await _too_large(send, self.limit)
+        seen = 0
+
+        async def counted():
+            nonlocal seen
+            message = await receive()
+            seen += len(message.get("body", b""))
+            if seen > self.limit:
+                raise _TooLarge
+            return message
+
+        try:
+            await self.app(scope, counted, send)
+        except _TooLarge:
+            await _too_large(send, self.limit)
+
+
+class _TooLarge(Exception):
+    pass
+
+
+async def _too_large(send, limit: int) -> None:
+    body = json.dumps({"detail": f"request body over {limit:,} bytes"}).encode()
+    await send({"type": "http.response.start", "status": 413,
+                "headers": [(b"content-type", b"application/json"),
+                            (b"content-length", str(len(body)).encode())]})  # fmt: skip
+    await send({"type": "http.response.body", "body": body})
 
 
 def _json_safe(x: Any) -> Any:

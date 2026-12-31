@@ -717,6 +717,14 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   hour they were for and every tab is for the same publish time; it shows the forecast's
   notes; it shows a dash instead of "nan%", "infx" or "infB"; an effect of 0 is "no
   effect"; and the subscribers field says 0 means "not given" (a typical channel).
+- The API refuses a request body over about 17 MB with 413 before reading and parsing it,
+  and before the API key is checked: field limits only applied once a body was in memory.
+- Every API response writes NaN and infinity as null itself, rather than relying on the
+  installed FastAPI version to do so.
+- A live forecast (`track`, `/track`) never expects a negative number of views so far.
+- `published_at` in the API is documented as read in UTC when given without an offset.
+- On Windows, which has no system time zone database, `tzdata` is installed, so time zones
+  (even UTC) work.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

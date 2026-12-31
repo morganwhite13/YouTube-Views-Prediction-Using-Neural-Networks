@@ -228,7 +228,7 @@ def track(
     return Nowcast(
         observed_views=float(observed_views),
         observed_age_days=float(observed_age_days),
-        expected_views=float(np.expm1(m1)),
+        expected_views=max(float(np.expm1(m1)), 0.0),  # a count, as predict_frame clips
         calibrated=bool(nc.get("calibrated")),
         forecast=out,
         notes=notes,
