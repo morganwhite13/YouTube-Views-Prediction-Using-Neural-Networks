@@ -110,5 +110,7 @@ class BlendedRegressor:
         at_floor = {k: v[below].copy() for k, v in inputs.items()}
         at_floor["numeric"][:, col] = floor
         m = self.quantiles.index(0.5)
-        out[below] = nn_median[below] - self.nn.predict_quantiles(at_floor)[:, m]
+        # never above 0: a younger video can't have more views. With the growth head the
+        # network is monotone in age and this changes nothing; without it, it can rise
+        out[below] = np.minimum(nn_median[below] - self.nn.predict_quantiles(at_floor)[:, m], 0)
         return out

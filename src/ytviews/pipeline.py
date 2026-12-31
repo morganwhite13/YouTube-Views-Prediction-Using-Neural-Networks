@@ -64,7 +64,7 @@ def dataset_summary(df: pd.DataFrame, target: str = "views") -> dict[str, Any]:
 TARGETS = ("views", "likes", "comments")
 
 
-def _fit_regressor(df, features, config, log, context_dropout, target="views"):
+def _fit_regressor(df, features, config, log, context_dropout, target="views", split="time"):
     df = drop_channel_context(df, context_dropout, seed=config.seed)
     df = drop_thumbnails(df, seed=config.seed, enabled=features.uses_thumbnails)
     inputs = features.transform(df)
@@ -75,7 +75,9 @@ def _fit_regressor(df, features, config, log, context_dropout, target="views"):
     reg.fit(
         inputs,
         log_views(df[target].to_numpy()),
-        groups=df["video_id"].to_numpy(),
+        # members stop early and calibrate on held-out videos; a channel split holds out whole
+        # channels, so they do too, or the range is set on channels the member has seen
+        groups=df["channel_id" if split == "channel" else "video_id"].to_numpy(),
         log=log,
         augmented=augmented,
     )
@@ -124,7 +126,7 @@ def _choose_blend_weight(train, split, features, config, log, context_dropout, t
         image_encoder=features.image_encoder, target=target,
     ).fit(inner)  # fmt: skip
     small = TrainConfig(**{**config.to_dict(), "quantiles": config.quantiles, "ensemble": 2})
-    nn = _fit_regressor(inner, features, small, None, context_dropout, target)
+    nn = _fit_regressor(inner, features, small, None, context_dropout, target, split)
     gbm = _fit_gbm(inner, features, config.seed, context_dropout, config.augmented_weight, target)
     x_val, y_val = features.transform(val), log_views(val[target].to_numpy())
     p_nn, p_gbm = nn.predict(x_val), gbm.predict(features.flat(x_val, one_hot=False))
@@ -244,7 +246,7 @@ def run_experiment(
     y_train, y_test = log_views(train[target].to_numpy()), log_views(test[target].to_numpy())
 
     log("Training neural network ensemble...")
-    nn = _fit_regressor(train, features, config, log, context_dropout, target)
+    nn = _fit_regressor(train, features, config, log, context_dropout, target, split)
     x_train, x_test = features.transform(train), features.transform(test)
     mid = nn.quantiles.index(0.5)
     reg: NeuralRegressor | BlendedRegressor = nn
@@ -317,7 +319,8 @@ def run_experiment(
             text_encoder=text_encoder, image_encoder=image_encoder, target=target
         )
         final_features.fit(df)
-        final_reg = _fit_regressor(df, final_features, config, log, context_dropout, target)
+        final_reg = _fit_regressor(df, final_features, config, log, context_dropout, target,
+                                   split)  # fmt: skip
         if isinstance(reg, BlendedRegressor):
             gbm = _fit_gbm(
                 df, final_features, config.seed, context_dropout, config.augmented_weight, target

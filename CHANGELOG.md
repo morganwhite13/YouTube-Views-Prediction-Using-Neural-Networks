@@ -731,6 +731,12 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   API request isn't remembered for the life of the server.
 - Retraining a model trained with `--text-encoder auto` asks for `auto` again: a model that
   fell back to TF-IDF once (sentence-transformers unreachable) was pinned to TF-IDF.
+- Below the youngest training age, the blend's extension of LightGBM by the network's
+  growth is never positive, so a younger video never gets more views. With the growth head
+  (the default) it already wasn't; without it, the network isn't monotone in age.
+- With `--split channel`, each network member's early-stopping and range-calibration rows
+  are whole held-out channels, as the evaluation's are, rather than random videos from
+  channels the member trained on. (Time splits, the default and the README's, are as before.)
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
