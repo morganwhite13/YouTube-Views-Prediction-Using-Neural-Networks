@@ -28,6 +28,9 @@ MIN_VIDEOS = 30  # fewer than this and the comparison says too little to act on
 # Resampling channels needs a few of them: with 2 a resample is one of 3 means, and with 1
 # every resample is the whole sample, an interval of one point. Below this, no interval.
 MIN_CHANNELS = 5
+# With no interval (too few channels), the gate goes by the point estimate: a candidate this
+# much worse than the current model on enough shared videos is not promoted.
+POINT_MARGIN = 0.05
 
 
 @dataclass
@@ -41,6 +44,7 @@ class Comparison:
     ci_high: float
     note: str = ""  # e.g. why the comparison isn't a fair one
     b_finite: bool = True  # every prediction of B is a number (checked even when n is 0)
+    comparable: bool = True  # False: not like for like (the gate can't decide on it)
 
     @property
     def diff(self) -> float:
@@ -217,16 +221,37 @@ def gate_candidate(current: Predictor, candidate_dir: str | Path, df: pd.DataFra
     # saved unclipped; the current model's are clipped at 0 views, as every prediction is
     pred_candidate = np.log1p(rows["pred_median"].to_numpy(float).clip(min=0))
     y = log_views(rows["views"].to_numpy())
-    out = paired_comparison(y, pred_current, pred_candidate, *names,
-                            groups=rows["channel_id"].to_numpy())  # fmt: skip
+    # A few videos the current model can't score don't void the comparison (one NaN made its
+    # MAE NaN, and the candidate was promoted untested); most of them failing still does.
+    ok = np.isfinite(pred_current)
+    dropped = int((~ok).sum())
+    if dropped and ok.mean() >= 0.5:
+        y, pred_current, pred_candidate = y[ok], pred_current[ok], pred_candidate[ok]
+        groups = rows["channel_id"].to_numpy()[ok]
+    else:
+        groups, dropped = rows["channel_id"].to_numpy(), 0
+    out = paired_comparison(y, pred_current, pred_candidate, *names, groups=groups)
     out.b_finite = finite
+    notes = [out.note]
+    if dropped:
+        notes.append(f"{dropped} videos the current model could not score were left out")
     split = _split_of(candidate_dir)
-    if split not in (None, "time"):  # a random split's training rows are partly newer
-        out.note = " ".join(filter(None, [out.note, (
-            f"the candidate was trained with a {split} split, so its held-out videos aren't "
-            "its newest: the comparison is not like for like"
-        )]))  # fmt: skip
+    if split not in (None, "time"):
+        out.comparable = False
+        notes.append(_SPLIT_NOTES.get(split, f"the candidate was trained with a {split} split")
+                     + ": the comparison is not like for like, so it doesn't decide")  # fmt: skip
+    out.note = " ".join(filter(None, notes))
     return out
+
+
+_SPLIT_NOTES = {
+    # its training rows include other new videos of the same channels and weeks: flattering
+    "random": "the candidate was trained with a random split, so it saw videos from the same "
+    "channels and weeks as the ones it is scored on",
+    # scored on channels it never saw, against a model that trained on their older videos
+    "channel": "the candidate was trained with a channel split, so it is scored on channels it "
+    "never saw while the current model trained on their older videos",
+}
 
 
 def _split_of(model_dir: str | Path) -> str | None:
@@ -237,7 +262,11 @@ def _split_of(model_dir: str | Path) -> str | None:
 
 
 def should_promote(result: Comparison) -> bool:
-    """Replace the current model unless the candidate is clearly worse on shared videos.
+    """Replace the current model unless the candidate is clearly worse on shared videos:
+    its interval above zero, or, with too few channels for an interval, its error more than
+    :data:`POINT_MARGIN` above the current model's. A comparison that is not like for like
+    (a candidate trained with a non-time split) decides nothing: the candidate is promoted,
+    as when there is nothing to compare on.
 
     A candidate whose error can't be measured (NaN predictions, e.g. training diverged) is
     never promoted: NaN compares False, which would otherwise read as "not clearly worse".
@@ -247,4 +276,10 @@ def should_promote(result: Comparison) -> bool:
         return False
     if result.n and not np.isfinite(result.mae_a):
         return True
-    return not (result.n >= MIN_VIDEOS and result.ci_low > 0)
+    if not getattr(result, "comparable", True):
+        return True  # not like for like: the fresher model, as with nothing to compare on
+    if result.n < MIN_VIDEOS:
+        return True
+    if not np.isfinite(result.ci_low):  # too few channels for an interval: the point estimate
+        return bool(result.mae_b <= result.mae_a * (1 + POINT_MARGIN))
+    return not result.ci_low > 0

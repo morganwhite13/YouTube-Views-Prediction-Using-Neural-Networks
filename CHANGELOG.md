@@ -855,6 +855,14 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   plan that only changes the title no longer credits part of the gain to the thumbnail. The
   reference line reads "a video with average inputs", which is what it is (not the average
   prediction over real videos). README example updated from a fresh demo model.
+- `update`'s keep-better gate: with too few channels for an interval (a creator collecting
+  only their own channel), it decides on the point estimate, keeping the current model when
+  the candidate's error is more than 5% higher (a candidate twice as bad was promoted,
+  since a missing interval read as "not clearly worse"). A candidate trained with a random
+  or channel split is not judged by a comparison that isn't like for like (a channel split's
+  was always declined, so the model never refreshed); the note now says what is wrong for
+  each split. A few videos the current model can't score are left out of the comparison,
+  instead of making its error NaN and promoting the candidate untested.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
