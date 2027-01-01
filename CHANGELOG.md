@@ -1008,6 +1008,20 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   least 1 on each side) brings that to 85%, but the ranges are 6-22% wider and the 80%
   interval score (width plus 10x each miss) is worse on all four runs (two dates, two
   seeds), so the calibration stays as it is. Check the coverage in each training report.
+- Early-views forecast (`track`) review fixes:
+  - Observed views that are not a count (NaN, infinite, negative) are refused; they gave a
+    forecast of NaNs, or a negative pace, marked calibrated.
+  - A `published_at` within 5 minutes of now with views is refused: it passed the one-hour
+    check and was scored as a planned upload (one more on the channel, no wait).
+  - An uncalibrated model's range is ramped in from its narrowest, as the calibrated ranges
+    are: an hour ahead it gave the model's whole range for a new video (about 5x).
+  - Forecasts past the training ages now say they extrapolate; only the observed age was
+    checked.
+  - Live uploads, the digest and `track --video-id` read stored videos by their snapshot's
+    clock: a store dated ahead of this machine (synth --now, a clock running fast) raised
+    an error for every upload and stopped the report.
+  - Measured, no change: the calibrated range covers 79.5% of the README data's 244 held-out
+    pairs in-sample and 77.9% out of fold (5 folds), too small a gap to refit for.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

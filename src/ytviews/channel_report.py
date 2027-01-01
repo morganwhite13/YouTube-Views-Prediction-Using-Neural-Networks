@@ -186,6 +186,9 @@ def _video_from_row(
         recent_video_views=recent["views"].astype(float).tolist(),
         recent_video_age_days=ages.tolist(),
         history_as_of_publish=True,
+        # by the snapshot's clock: a store dated ahead of this machine's (synth --now, a
+        # clock running fast) is still a video already out
+        as_of=None if pd.isna(row.get("fetched_at")) else row["fetched_at"].to_pydatetime(),
         thumbnail_path=thumb if isinstance(thumb, str) and thumb else None,
         # as training reads these columns: a missing caption flag is 0 (NaN would be truthy)
         caption=not pd.isna(row.get("caption")) and bool(row.get("caption")),

@@ -194,6 +194,12 @@ def track(
     observed_age_days: float,
     days: tuple[float, ...] = (1, 3, 7, 14, 30, 90, 180, 365),
 ) -> Nowcast:
+    from .predictor import PUBLISH_NOW_SLACK  # imported here: predictor imports this module
+
+    if not np.isfinite(observed_views) or observed_views < 0:
+        raise TrackInputError(
+            f"the observed views must be a count of 0 or more, not {observed_views}"
+        )
     if observed_age_days < MIN_AGE_DAYS:
         # the model's expectation is never younger than an hour (ages are clipped there in
         # training): earlier views would be compared with an hour's worth, and read as behind
@@ -213,7 +219,9 @@ def track(
     else:
         published = video.published_at
         published = published if published.tzinfo else published.replace(tzinfo=timezone.utc)
-        if published >= video._now():
+        if published >= video._now() - PUBLISH_NOW_SLACK:
+            # within the slack it would be scored as a planned upload (one more on the
+            # channel, no wait): a video with views is already out
             raise TrackInputError(
                 "published_at is not in the past, but the video already has views"
             )
@@ -247,9 +255,14 @@ def track(
             w = np.clip(ahead / np.log(MIN_RATIO), 0.0, 1.0)
             lo_q, hi_q = -_ramped(-lo_q, w), _ramped(hi_q, w)
         low, high = median + lo_q, median + hi_q
-    else:  # uncalibrated: keep the model's own (wider) range around the shifted median
-        low = np.log1p(base["low"].to_numpy()) + shift
-        high = np.log1p(base["high"].to_numpy()) + shift
+    else:  # uncalibrated: keep the model's own (wider) range around the shifted median,
+        # ramped in as the calibrated ranges are: hours ahead, a new video's full range of
+        # outcomes is not the uncertainty left
+        base_mid = np.log1p(base["median"].to_numpy())
+        lo_w = np.maximum(base_mid - np.log1p(base["low"].to_numpy()), 0.0)
+        hi_w = np.maximum(np.log1p(base["high"].to_numpy()) - base_mid, 0.0)
+        w = np.clip(ahead / np.log(MIN_RATIO), 0.0, 1.0)
+        low, high = median - _ramped(lo_w, w), median + _ramped(hi_w, w)
     # a range around the median: skewed residuals can put their 10% quantile above zero
     low, high = np.minimum(low, median), np.maximum(high, median)
     floor = float(observed_views)  # cumulative views never go down
@@ -263,6 +276,10 @@ def track(
     )
     row = pd.DataFrame([now.to_row()])
     notes = tuple(feats.range_notes(row)[0]) + now.input_notes()
+    # the forecast's furthest age too: past the training ages the model only extrapolates
+    last = replace(video, age_days=float(max(future)))
+    notes += tuple(n for n in feats.range_notes(pd.DataFrame([last.to_row()]))[0]
+                   if n not in notes)  # fmt: skip
     return Nowcast(
         observed_views=float(observed_views),
         observed_age_days=float(observed_age_days),
