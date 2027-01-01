@@ -155,6 +155,8 @@ def _history_as_of_publish(df: pd.DataFrame, latest: pd.DataFrame, window: int) 
             cols["gap_days"].append((pubs[i] - pubs[j - 1]) / day if j else np.nan)
             cols["hist_count"].append(float(min(j, window)))
             for u in ids[max(0, j - window) : j]:
+                if u not in snaps:  # no readable snapshot time: nothing to count it as
+                    continue
                 fetched, views, published = snaps[u]
                 k = np.searchsorted(fetched, pubs[i], side="right") - 1
                 k = max(k, 0)  # nothing that old: the earliest snapshot
@@ -215,6 +217,8 @@ def add_channel_history(df: pd.DataFrame, window: int = HISTORY_WINDOW) -> pd.Da
     # ...and the uploads that came after the video (up to the channel fetch): their views are
     # in the total but weren't there when it went up
     later_n, later_views = _later_uploads(df, latest, when, snaps)
+    # (uploads within SAME_UPLOAD_DAYS of the video, earlier or not, count as later: twins,
+    # as in its history and at prediction, whose views weren't there when it went up)
     # Below 0 the totals don't fit together (the video's own count is from long after the
     # channel's): unknown, so the subscriber-based fill applies, not "the others get 0 views"
     others = (df["channel_views"] - own - later_views).where(lambda o: o >= 0)
@@ -229,7 +233,7 @@ def add_channel_history(df: pd.DataFrame, window: int = HISTORY_WINDOW) -> pd.Da
     others = others.where(~(when > last + slack) | pre)
     before = vids - later_n + pre  # the count at publish, the video itself included
     df["channel_avg_views"] = np.where(before > 1, others / (before - 1).clip(lower=1), np.nan)
-    df["channel_video_count"] = _video_count_at_publish(df, latest)
+    df["channel_video_count"] = _video_count_at_publish(df, latest, later_n, when)
     return df
 
 
@@ -285,42 +289,58 @@ def _later_uploads(df, latest, when=None, snaps=None) -> tuple[np.ndarray, np.nd
     when = _total_time(df) if when is None else when
     snaps = _snapshots(df) if snaps is None else snaps
     published = df["published_at"].to_numpy("datetime64[ns]")
+    vid = df["video_id"].to_numpy()
     count, views = np.zeros(len(df)), np.zeros(len(df))
-    channel = df["channel_id"].to_numpy()
+    same = np.timedelta64(round(SAME_UPLOAD_DAYS * 86400), "s")
+    by_channel = _rows_by_channel(df)  # found once: a scan per channel was channels x rows
     for c, g in latest.groupby("channel_id"):
-        rows = np.flatnonzero(channel == c)
-        if not len(rows):
+        rows = by_channel.get(c)
+        if rows is None or not len(rows):
             continue
         g = g.sort_values("published_at")
         times = g["published_at"].to_numpy("datetime64[ns]")
         ids = g["video_id"].tolist()
-        after = np.searchsorted(times, published[rows], side="right")
-        upto = np.maximum(np.searchsorted(times, when[rows], side="right"), after)
-        count[rows] = upto - after
+        # Uploads in the channel totals (published by their fetch) that weren't there when the
+        # video went up: from its first twin (within SAME_UPLOAD_DAYS before it, as in its
+        # history and at prediction) on. The video itself is in that range unless the totals
+        # are from before it: taken out.
+        lo = np.searchsorted(times, published[rows] - same, side="left")
+        hi = np.maximum(np.searchsorted(times, when[rows], side="right"), lo)
+        itself = np.isin(vid[rows], ids) & (when[rows] >= published[rows])
+        count[rows] = hi - lo - itself
         for w in np.unique(when[rows]):  # one pass per channel snapshot, not per row
-            at = rows[when[rows] == w]
+            pos = when[rows] == w
+            at = rows[pos]
             v = np.nan_to_num([_views_at(snaps, u, w) for u in ids])
             total = np.concatenate([[0.0], np.cumsum(v)])
-            pos = np.isin(rows, at)
-            views[at] = total[upto[pos]] - total[after[pos]]
+            self_v = np.array([np.nan_to_num(_views_at(snaps, u, w)) if s else 0.0
+                               for u, s in zip(vid[at], itself[pos], strict=True)])  # fmt: skip
+            views[at] = total[hi[pos]] - total[lo[pos]] - self_v
     return count, views
 
 
-def _video_count_at_publish(df: pd.DataFrame, latest: pd.DataFrame) -> pd.Series:
+def _rows_by_channel(df: pd.DataFrame) -> dict[Any, np.ndarray]:
+    """channel_id -> the positions of its rows in ``df``."""
+    return dict(df.groupby(df["channel_id"].to_numpy(), sort=False).indices)
+
+
+def _video_count_at_publish(df: pd.DataFrame, latest: pd.DataFrame, later=None,
+                            when=None) -> pd.Series:  # fmt: skip
     """The channel's video count when each video went up (counting the video itself)."""
     count = df["channel_video_count"].astype(float)
     if count.isna().all():
         return count
-    later, _ = _later_uploads(df, latest)
-    when = _total_time(df)
+    when = _total_time(df) if when is None else when
+    later = _later_uploads(df, latest, when)[0] if later is None else later
     published = df["published_at"].to_numpy("datetime64[ns]")
     pre = when < published  # not counted yet
     # ...nor were the stored uploads between that old snapshot and this video
     between = np.zeros(len(df))
     if pre.any():
-        channel = df["channel_id"].to_numpy()
+        by_channel = _rows_by_channel(df)
         for c, g in latest.groupby("channel_id"):
-            rows = np.flatnonzero((channel == c) & pre)
+            rows = by_channel.get(c, np.empty(0, dtype=int))
+            rows = rows[pre[rows]]
             if len(rows):
                 times = np.sort(g["published_at"].to_numpy("datetime64[ns]"))
                 between[rows] = np.searchsorted(times, published[rows], side="left") - (
@@ -394,7 +414,11 @@ def history_from_recent(
     """
     views = np.asarray(recent_views or [], dtype=float)
     ages = np.asarray(recent_age_days or [], dtype=float)[: views.size]  # the same uploads
-    if ages.size == views.size and wait_days < 0:
+    if wait_days < 0:
+        if ages.size != views.size:
+            # a video already out, and no ages to tell which uploads came before it: the list
+            # may hold the video itself, whose own views must not be its history
+            views, ages = views[:0], ages[:0]
         # strictly before, with an hour's slack: the channel's list may include the video
         # itself (age ~ its own), which would put its own views in its history
         before = ages + wait_days > SAME_UPLOAD_DAYS

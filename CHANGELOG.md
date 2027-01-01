@@ -961,6 +961,17 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   training does, then keeps the latest of each video. The README data loads identically.
   Not changed: collapsing same-run duplicate snapshots already stored by older versions
   (that deletes rows on open) and loading video text once per video instead of per snapshot.
+- Channel features (review): an upload within an hour of the video (the same time, or
+  date-only imports at midnight) was already left out of its history, but not out of its
+  channel average and video count: a twin's views after publishing became a feature (a 10-view
+  video got a 500,050 average from its 1M-view twin), unlike at prediction. Both now treat
+  twins as not there yet. An upload with no readable snapshot time no longer crashes
+  `add_channel_history`. A video already out, given recent-upload views without their ages,
+  gets no history instead of one that may hold its own views. Rows are grouped by channel
+  once, and the later-uploads pass runs once instead of twice (0.89 s vs 1.17 s on the README
+  data). The README data has no twins, and its features are identical. Not changed: an
+  earlier upload with no snapshot from before the video still counts at its earliest one
+  (with one snapshot per video, the alternative leaves almost no history).
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

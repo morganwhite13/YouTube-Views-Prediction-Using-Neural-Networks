@@ -84,13 +84,16 @@ def test_channel_average_excludes_the_videos_latest_views_not_the_snapshots():
     t = pd.Timestamp("2026-01-01", tz="UTC")
     df = pd.DataFrame({
         "video_id": ["a", "b", "b"], "channel_id": "c", "title": "x",
-        "published_at": [t, t, t],
+        # round 145: a goes up 10 days before b (at the same instant they'd be twins, neither
+        # the other's history)
+        "published_at": [t - pd.Timedelta(days=10), t, t],
         "fetched_at": [t + pd.Timedelta(days=d) for d in (30, 1, 30)],
         "views": [1000, 100, 10_000], "channel_views": 11_000, "channel_video_count": 2,
     })  # fmt: skip
     out = add_channel_history(df)
     # b's day-1 row must not count b's own later 9,900 views as "the other videos"
-    assert out["channel_avg_views"].tolist() == [10_000, 1000, 1000]
+    assert out["channel_avg_views"].tolist()[1:] == [1000, 1000]
+    assert np.isnan(out["channel_avg_views"].iloc[0])  # a: b came later, no other video yet
 
 
 def test_unknown_category_embedding_stays_neutral():
