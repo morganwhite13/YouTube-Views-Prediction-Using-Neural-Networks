@@ -22,7 +22,7 @@ from typing import Any
 
 from .store import VideoStore
 from .youtube import MAX_IDS_PER_CALL as BATCH
-from .youtube import QuotaExceeded, YouTubeClient, http_status, utcnow_iso
+from .youtube import QuotaExceeded, YouTubeClient, http_status, is_rate_limited, utcnow_iso
 
 log = logging.getLogger(__name__)
 
@@ -97,7 +97,9 @@ def collect_channels(
             # an API error for this channel (deleted or private playlist, a server error that
             # outlasted the retries) skips it; a network failure or a bug stops the run rather
             # than being logged once per channel behind a "success"
-            if http_status(exc) is None:
+            # a rate limit that outlasted the back-off stops too: every next channel would hit
+            # it and be skipped as if deleted
+            if http_status(exc) is None or is_rate_limited(exc):
                 raise
             log.warning("Skipping channel %s: %s", ch["channel_id"], exc)
             continue

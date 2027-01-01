@@ -914,6 +914,14 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   the last trial. The tuned config records the encoders it was tuned with and how many test
   videos share the time split's cutoff: `train` and `update` now warn when the encoders
   differ, or when the same cutoff puts more tied videos, ones tuning scored on, in the test.
+- YouTube API client: the API key is removed from errors before anything logs, prints or
+  chains them (an HttpError's text is its request URL, `key=...` included: it reached the
+  log for every skipped channel and `doctor`'s output). Paging stops when a page hands back
+  a token it already used (an empty page repeating its token spent the whole budget). A
+  request that never left the machine (no DNS, refused, TLS) costs no quota, and an offline
+  run raises the network error instead of "raise --quota-budget". Back-off waits out the
+  server's `Retry-After` (up to 2 minutes) with jitter; a rate limit that outlasts it stops
+  `collect` instead of skipping every following channel as if it were deleted.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

@@ -12,7 +12,9 @@ Compared to the v1 script this client:
 
 from __future__ import annotations
 
+import random
 import re
+import socket
 import time
 from collections.abc import Iterable, Iterator
 from datetime import datetime, timezone
@@ -125,6 +127,53 @@ def is_network_error(exc: BaseException) -> bool:
     )
 
 
+def never_sent(exc: BaseException) -> bool:
+    """A failure before the request left this machine (no DNS, connection refused, a TLS
+    handshake): YouTube never saw it, so it costs no quota."""
+    import ssl
+
+    return isinstance(exc, (socket.gaierror, ConnectionRefusedError, ssl.SSLError)) or (
+        type(exc).__name__ in ("ServerNotFoundError", "NameResolutionError", "ConnectTimeoutError")
+    )
+
+
+_KEY = re.compile(r"([?&]key=)[^&\s>'\"]+")
+
+
+def redact(exc: BaseException) -> BaseException:
+    """``exc`` without the API key: an HttpError's text is its request URL, which has
+    ``key=...`` in it (the client is built with a developer key), and it is logged, printed
+    and chained into tracebacks."""
+    uri = getattr(exc, "uri", None)
+    if isinstance(uri, str):
+        exc.uri = _KEY.sub(r"\1REDACTED", uri)
+    if exc.args:
+        exc.args = tuple(_KEY.sub(r"\1REDACTED", a) if isinstance(a, str) else a
+                         for a in exc.args)  # fmt: skip
+    return exc
+
+
+def is_rate_limited(exc: BaseException) -> bool:
+    """YouTube's per-user or per-100-seconds limits (403 rateLimitExceeded, or 429)."""
+    status = http_status(exc)
+    text = str(getattr(exc, "content", b"") or "")
+    return status == 429 or (
+        status == 403 and ("rateLimitExceeded" in text or "userRateLimitExceeded" in text)
+    )
+
+
+def _retry_after(exc: BaseException) -> float | None:
+    resp = getattr(exc, "resp", None)
+    try:
+        value = resp.get("retry-after") if hasattr(resp, "get") else None
+        return float(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+MAX_RETRY_WAIT_S = 120.0  # a Retry-After beyond this isn't waited out: the error surfaces
+
+
 def is_api_failure(exc: BaseException) -> bool:
     """An error from reaching the API at all: an HTTP error (a bad key, 403) or the network."""
     return http_status(exc) is not None or is_network_error(exc)
@@ -185,10 +234,12 @@ class YouTubeClient:
                 self.quota_used += cost
                 return response
             except Exception as exc:  # googleapiclient.errors.HttpError, socket errors, ...
+                redact(exc)  # before anything logs, prints or chains it
                 status = http_status(exc)
                 # YouTube charges failed requests too: one with a status reached it, and a
-                # timeout or reset may have (counted, so the budget stops before the real quota)
-                if status is not None or is_network_error(exc):
+                # timeout or reset may have (counted, so the budget stops before the real
+                # quota); one that never left the machine (offline, DNS) cost nothing
+                if status is not None or (is_network_error(exc) and not never_sent(exc)):
                     self.quota_used += cost
                 text = str(getattr(exc, "content", b"") or exc)
                 if status == 403 and ("quotaExceeded" in text or "dailyLimitExceeded" in text):
@@ -206,11 +257,17 @@ class YouTubeClient:
                 if not retriable or attempt == self.max_retries:
                     raise
                 if self.quota_used + cost > self.quota_budget:
+                    if network:  # offline: say so, not "raise --quota-budget"
+                        raise
                     raise QuotaExceeded(
                         f"Local quota budget of {self.quota_budget} units reached while retrying "
                         f"({self.quota_used} used)."
                     ) from exc
-                time.sleep(delay)
+                wait = _retry_after(exc)
+                if wait is not None and wait > MAX_RETRY_WAIT_S:
+                    raise
+                # jittered, so parallel runs don't retry in step; the server's Retry-After wins
+                time.sleep(max(wait or 0.0, delay * random.uniform(0.75, 1.25)))
                 delay *= 2
         raise AssertionError("unreachable")
 
@@ -248,6 +305,7 @@ class YouTubeClient:
         """Most recent video ids from a channel's uploads playlist."""
         ids: list[str] = []
         token = None
+        seen: set[str] = set()  # a page that hands back a token already used would loop
         while len(ids) < max_videos:
             resp = self._execute(
                 self._service.playlistItems().list(
@@ -260,8 +318,9 @@ class YouTubeClient:
             )
             ids.extend(i["contentDetails"]["videoId"] for i in resp.get("items", []))
             token = resp.get("nextPageToken")
-            if not token:
+            if not token or token in seen:
                 break
+            seen.add(token)
         return ids[:max_videos]
 
     def trending(
@@ -270,6 +329,7 @@ class YouTubeClient:
         """Videos on the "most popular" chart (already include full metadata)."""
         out: list[dict[str, Any]] = []
         token = None
+        seen: set[str] = set()
         while len(out) < max_videos:
             kwargs: dict[str, Any] = {
                 "part": "snippet,statistics,contentDetails",
@@ -284,8 +344,9 @@ class YouTubeClient:
             resp = self._execute(self._service.videos().list(**kwargs), COST_LIST)
             out.extend(parse_video(item, fetched_at) for item in resp.get("items", []))
             token = resp.get("nextPageToken")
-            if not token:
+            if not token or token in seen:
                 break
+            seen.add(token)
         return out[:max_videos]
 
     def search_channel_ids(
