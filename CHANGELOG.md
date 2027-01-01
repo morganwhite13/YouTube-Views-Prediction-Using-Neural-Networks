@@ -982,6 +982,15 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   +-1 and the launch term ~1e6 larger). A loaded regressor keeps its age stats (a refit
   rebuilt the launch term from nothing) and its own copy of the model settings. Training on
   ordinary data is unchanged, so the README figures stand.
+- Blend (review): a blended model returns an empty result for an empty batch (LightGBM
+  raised "Found array with 0 sample(s)"; the network alone returned an empty array). One
+  non-finite inner-validation row no longer makes the blend's range floor and stretch NaN,
+  and with them every range the saved model serves, nor makes the weight search fall back to
+  LightGBM alone (every error NaN, so `min` took the first weight): such rows are left out,
+  with a note. Measured and not changed: taking LightGBM at the age floor for younger videos
+  (the reviewer's point that its trees can already drop below the floor, so the network's
+  growth counts part of the drop twice). Same data and config, two seeds: test MAE
+  0.525/0.522 -> 0.529/0.529, worse.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

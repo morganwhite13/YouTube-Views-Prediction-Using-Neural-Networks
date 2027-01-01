@@ -67,9 +67,10 @@ class BlendedRegressor:
     def predict_quantiles(self, inputs: dict[str, np.ndarray], calibrated: bool = True):
         q = self.nn.predict_quantiles(inputs, calibrated)
         m = self.quantiles.index(0.5)
+        if not len(q):  # LightGBM refuses an empty batch; the network gives (0, k)
+            return q
         if self.weight < 1.0:
-            gbm = self.gbm.predict(self.features.flat(inputs, one_hot=False))
-            gbm = gbm + self._below_floor_growth(inputs, q[:, m])
+            gbm = self.gbm_median(inputs, q[:, m])
             blended = self.weight * q[:, m] + (1 - self.weight) * gbm
         else:
             blended = q[:, m]
@@ -96,6 +97,16 @@ class BlendedRegressor:
 
     def predict(self, inputs: dict[str, np.ndarray]) -> np.ndarray:
         return self.predict_quantiles(inputs)[:, self.quantiles.index(0.5)]
+
+    def gbm_median(self, inputs: dict[str, np.ndarray], nn_median: np.ndarray) -> np.ndarray:
+        """LightGBM's median, extended below the age floor along the network's growth curve.
+
+        A few training rows are younger than the floor, so LightGBM's trees can already drop
+        there, and adding the network's growth counts some of that drop twice. LightGBM at the
+        floor instead (plus the network's growth from it) was measured, README data, same data
+        and config, two seeds: test MAE 0.525/0.522 -> 0.529/0.529, worse. Kept as it is."""
+        gbm = self.gbm.predict(self.features.flat(inputs, one_hot=False))
+        return gbm + self._below_floor_growth(inputs, nn_median)
 
     def _below_floor_growth(self, inputs: dict[str, np.ndarray], nn_median: np.ndarray):
         """The network's growth between each row's age and the floor, for rows below it."""

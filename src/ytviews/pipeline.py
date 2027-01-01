@@ -130,11 +130,21 @@ def _choose_blend_weight(train, split, features, config, log, context_dropout, t
     nn = _fit_regressor(inner, features, small, None, context_dropout, target, split)
     gbm = _fit_gbm(inner, features, config.seed, context_dropout, config.augmented_weight, target)
     x_val, y_val = features.transform(val), log_views(val[target].to_numpy())
-    p_nn, p_gbm = nn.predict(x_val), gbm.predict(features.flat(x_val, one_hot=False))
+    p_nn = nn.predict(x_val)
     # LightGBM as the blend will use it: extended along the network's growth curve below the
     # youngest training age (see BlendedRegressor.age_floor).
     extend = BlendedRegressor(nn, gbm, features, 0.0, age_floor=features.age_floor)
-    p_gbm = p_gbm + extend._below_floor_growth(x_val, p_nn)
+    p_gbm = extend.gbm_median(x_val, p_nn)
+    q = nn.predict_quantiles(x_val)
+    # A non-finite row would make every weight's error NaN (and min() pick the first, 0.0)
+    # and the range's floor and scale NaN, so every served range: left out
+    ok = np.isfinite(p_nn) & np.isfinite(p_gbm) & np.isfinite(y_val) & np.isfinite(q).all(1)
+    if not ok.all():
+        log(f"Left {int((~ok).sum())} inner-validation rows with non-finite values out of "
+            "the blend and its range")  # fmt: skip
+        p_nn, p_gbm, y_val, q = p_nn[ok], p_gbm[ok], y_val[ok], q[ok]
+    if not len(y_val):
+        return 1.0, None, None
     errors = {w: float(np.abs(w * p_nn + (1 - w) * p_gbm - y_val).mean()) for w in BLEND_WEIGHTS}
     best = min(errors, key=errors.get)
     log(
@@ -142,7 +152,6 @@ def _choose_blend_weight(train, split, features, config, log, context_dropout, t
         f"network alone {errors[1.0]:.3f}, LightGBM alone {errors[0.0]:.3f})"
     )
     blended = best * p_nn + (1 - best) * p_gbm
-    q = nn.predict_quantiles(x_val)
     scale = _calibrate_blend(q, blended, y_val, nn.quantiles)
     return float(best), scale, _half_width_floor(q, nn.quantiles)
 
