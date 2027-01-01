@@ -349,6 +349,17 @@ def run_experiment(
         "text_encoder": final_features.encoder_kind,
         "image_encoder": final_features.image_kind,
         "requested": {"text_encoder": text_encoder, "image_encoder": image_encoder},
+        # what the scored (train-split) model used: every metric here is that model's
+        "evaluated_with": {
+            "text_encoder": features.encoder_kind,
+            "image_encoder": features.image_kind,
+        },
+        # what was held out, as counted (test_size is a share of rows, or of channels)
+        "held_out": {
+            "videos": int(test["video_id"].nunique()),
+            "rows": int(len(test)),
+            "of_videos": int(df["video_id"].nunique()),
+        },  # fmt: skip
         "trained_on": trained_on,
         "context_dropout": context_dropout,
         "blend_weight": weight,
@@ -363,6 +374,10 @@ def run_experiment(
         "nowcast": nowcast,
         "elapsed_s": round(time.time() - t0, 1),
     }
+    # an earlier run's reports in the same folder would otherwise outlive it next to the new
+    # meta.json (a run stopped after the save, or no matplotlib for a new report.png)
+    for stale in ("test_predictions.csv", "report.md", "MODEL_CARD.md", "report.png"):
+        (Path(out_dir) / stale).unlink(missing_ok=True)
     Predictor(final_features, final_reg, meta).save(out_dir)
     log_experiment(out_dir, meta)
     test_pred.to_csv(out_dir / "test_predictions.csv", index=False)
@@ -434,16 +449,21 @@ def render_model_card(meta: dict[str, Any]) -> str:
         if weight < 1
         else ""
     )
+    architecture = (
+        "LightGBM (the blend gave the network 0% weight: it doesn't affect predictions)"
+        if weight <= 0
+        else f"wide-and-deep network ensemble ({meta['train_config']['ensemble']} members){blend}"
+    )
     lines = [
         f"# Model card: ytviews {target} model",
         "",
         f"* Version: ytviews {meta['version']}, trained {meta['created_at'][:10]}",
         f"* Predicts: `log1p({target})` of a video at a given age, as {q_labels}",
-        f"* Architecture: wide-and-deep network ensemble ({meta['train_config']['ensemble']} "
-        f"members){blend}",
+        f"* Architecture: {architecture}",
         f"* Inputs: title and description text (`{meta['text_encoder']}`), thumbnail "
         f"(`{meta.get('image_encoder')}`), category, length, publish time, language, channel "
-        "size and the channel's earlier uploads",
+        "size and the channel's earlier uploads"
+        + (f" ({encoder_note(meta)})" if encoder_note(meta) else ""),
         "",
         "## Intended use",
         "",
@@ -465,11 +485,11 @@ def render_model_card(meta: dict[str, Any]) -> str:
         "",
         "## Evaluation",
         "",
-        f"* Split: {split_text} ({meta['test_size']:.0%} held out)",
-        f"* Median factor error: {ours.get('median_factor_error', float('nan')):.2f}x; "
-        f"within 2x: {ours.get('within_2x', float('nan')):.0%}"
-        + (f"; {band} coverage: {cov:.0%}" if cov is not None else ""),
-        f"* MAE (log): {ours.get('mae_log', float('nan')):.3f}"
+        f"* Split: {split_text} ({held_out_text(meta)})",
+        f"* Median factor error: {_num(ours.get('median_factor_error'), '.2f')}x; "
+        f"within 2x: {_num(ours.get('within_2x'), '.0%')}"
+        + (f"; {band} coverage: {_num(cov, '.0%')}" if cov is not None else ""),
+        f"* MAE (log): {_num(ours.get('mae_log'), '.3f')}"
         + (
             f" vs {best_baseline[1]['mae_log']:.3f} for the best baseline ({best_baseline[0]})"
             if best_baseline[0]
@@ -522,8 +542,28 @@ def _shares(labels: np.ndarray, inside: np.ndarray, order: list[str]) -> dict:
 
 
 def _num(x: Any, fmt: str) -> str:
-    """``x`` formatted, or "–" when undefined (NaN, None): a constant target has no R²."""
+    """``x`` formatted, or "–" when undefined (NaN, None): a constant target has no R², and a
+    model with a prediction that isn't a number has no error."""
     return format(x, fmt) if x is not None and np.isfinite(x) else "–"
+
+
+def held_out_text(meta: dict[str, Any]) -> str:
+    """What was held out, as counted; older models only have the requested share (of rows for
+    a time or random split, of channels for a channel split)."""
+    h = meta.get("held_out")
+    if h:
+        return f"{h['videos']:,} of {h['of_videos']:,} videos held out"
+    unit = "channels" if meta.get("split") == "channel" else "snapshots"
+    return f"{meta['test_size']:.0%} of {unit} held out"
+
+
+def encoder_note(meta: dict[str, Any]) -> str:
+    """When the scored model used other encoders than the saved one (a refit on all data can
+    find thumbnails the train split had too few of), say so: the metrics are the scored one's."""
+    ev = meta.get("evaluated_with") or {}
+    parts = [f"{k.split('_')[0]} {ev[k]}" for k in ("text_encoder", "image_encoder")
+             if k in ev and str(ev[k]) != str(meta.get(k))]  # fmt: skip
+    return f"the scores were measured with {' and '.join(parts)}" if parts else ""
 
 
 def render_report(meta: dict[str, Any]) -> str:
@@ -539,8 +579,9 @@ def render_report(meta: dict[str, Any]) -> str:
         f"* Created: {meta['created_at']}",
         f"* Data: {ds['videos']} videos from {ds['channels']} channels ({ds['rows']} rows)",
         f"* Target: `{meta.get('target', 'views')}`",
-        f"* Split: `{meta['split']}` (test fraction {meta['test_size']})",
-        f"* Text encoder: `{meta['text_encoder']}`; thumbnails: `{meta.get('image_encoder')}`",
+        f"* Split: `{meta['split']}` ({held_out_text(meta)})",
+        f"* Text encoder: `{meta['text_encoder']}`; thumbnails: `{meta.get('image_encoder')}`"
+        + (f" ({encoder_note(meta)})" if encoder_note(meta) else ""),
         f"* Saved model trained on: {meta['trained_on']}",
         "",
         "## Test-set metrics",
@@ -554,16 +595,16 @@ def render_report(meta: dict[str, Any]) -> str:
         "|---|---|---|---|---|---|---|---|",
     ]
     for name, m in sorted(meta["metrics"].items(), key=lambda kv: kv[1]["mae_log"]):
-        cov = f"{m['interval_coverage']:.0%}" if "interval_coverage" in m else "-"
+        cov = _num(m["interval_coverage"], ".0%") if "interval_coverage" in m else "-"
         lines.append(
-            f"| {name} | {m['mae_log']:.3f} | {_num(m['r2_log'], '.3f')} | "
+            f"| {name} | {_num(m['mae_log'], '.3f')} | {_num(m['r2_log'], '.3f')} | "
             f"{_num(m['spearman'], '.3f')} | "
-            f"{m['median_factor_error']:.2f}x | {m['within_2x']:.0%} | {m['within_10x']:.0%} "
-            f"| {cov} |"
+            f"{_num(m['median_factor_error'], '.2f')}x | {_num(m['within_2x'], '.0%')} | "
+            f"{_num(m['within_10x'], '.0%')} | {cov} |"
         )
     lines += [
         "",
-        "## What the network relies on",
+        "## What the model relies on",
         "",
         "Permutation importance: increase in test MAE (log) when a feature group is shuffled.",
         "",

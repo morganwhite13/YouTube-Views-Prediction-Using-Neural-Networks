@@ -175,9 +175,15 @@ def scatter_svg(
     return "".join(parts)
 
 
+def _num(x: Any, fmt: str) -> str:
+    """``x`` formatted, or "–" when it isn't a number (a model whose predictions weren't)."""
+    return format(x, fmt) if x is not None and np.isfinite(x) else "–"
+
+
 def _metrics_table(metrics: dict[str, dict[str, float]]) -> str:
     rows = sorted(metrics.items(), key=lambda kv: kv[1]["mae_log"])
-    worst = max(m["mae_log"] for _, m in rows)
+    finite = [m["mae_log"] for _, m in rows if np.isfinite(m["mae_log"])]
+    worst = max(finite, default=1.0) or 1.0
     out = [
         '<div class="scroll"><table><thead><tr><th>Model</th><th>Typical error</th>'
         "<th>Within 2×</th><th>Within 10×</th><th>Rank corr.</th><th>MAE (log)</th>"
@@ -185,14 +191,15 @@ def _metrics_table(metrics: dict[str, dict[str, float]]) -> str:
     ]
     for name, m in rows:
         cls = ' class="ours"' if name == NEURAL else ""
-        width = 60 * m["mae_log"] / worst
-        rho = "–" if not np.isfinite(m.get("spearman", np.nan)) else f"{m['spearman']:.2f}"
+        width = 60 * m["mae_log"] / worst if np.isfinite(m["mae_log"]) else 0
+        rho = _num(m.get("spearman"), ".2f")
         out.append(
             f"<tr{cls}><td>{html.escape(name)}</td>"
-            f"<td>{m['median_factor_error']:.2f}×</td><td>{m['within_2x']:.0%}</td>"
-            f"<td>{m['within_10x']:.0%}</td><td>{rho}</td>"
-            f'<td>{m["mae_log"]:.3f}<span class="bar" style="width:{width:.0f}px"></span></td>'
-            "</tr>"
+            f"<td>{_num(m['median_factor_error'], '.2f')}×</td>"
+            f"<td>{_num(m['within_2x'], '.0%')}</td>"
+            f"<td>{_num(m['within_10x'], '.0%')}</td><td>{rho}</td>"
+            f'<td>{_num(m["mae_log"], ".3f")}<span class="bar" style="width:{width:.0f}px">'
+            "</span></td></tr>"
         )
     out.append("</tbody></table></div>")
     return "".join(out)
@@ -253,9 +260,10 @@ def render_html(
     ours = meta["metrics"].get(NEURAL, {})
     # the network alone (reported for a blend) is part of the shipped model, not a baseline
     best_baseline = min(
-        (m["mae_log"] for k, m in meta["metrics"].items() if k not in (NEURAL, NN_ONLY_NAME)),
+        (m["mae_log"] for k, m in meta["metrics"].items()
+         if k not in (NEURAL, NN_ONLY_NAME) and np.isfinite(m["mae_log"])),
         default=None,
-    )
+    )  # fmt: skip
     qs, band, cover = _band(meta)
     created = datetime.fromisoformat(meta["created_at"]).strftime("%d %B %Y")
     start, end = (html.escape(str(d)[:10]) for d in ds.get("published_range", ["?", "?"]))
@@ -268,7 +276,7 @@ def render_html(
             "YouTube videos.</p>"
         )
     verdict = ""
-    if ours and best_baseline is not None:
+    if ours and best_baseline is not None and np.isfinite(ours.get("mae_log", np.nan)):
         diff = best_baseline - ours["mae_log"]
         verdict = (
             f"The shipped model's log-scale error is {abs(diff):.3f} "
@@ -279,13 +287,10 @@ def render_html(
     if ours:
         cov = ours.get("interval_coverage")
         cells = [
-            (f"{ours['median_factor_error']:.2f}×", "typical error (median factor)"),
-            (f"{ours['within_2x']:.0%}", "of test predictions within 2×"),
-            (f"{cov:.0%}" if cov is not None else "–", f"landed inside the {band} range"),
-            (
-                f"{ours['spearman']:.2f}" if np.isfinite(ours["spearman"]) else "–",
-                f"rank correlation with actual {target}",
-            ),
+            (f"{_num(ours.get('median_factor_error'), '.2f')}×", "typical error (median factor)"),
+            (_num(ours.get("within_2x"), ".0%"), "of test predictions within 2×"),
+            (_num(cov, ".0%"), f"landed inside the {band} range"),
+            (_num(ours.get("spearman"), ".2f"), f"rank correlation with actual {target}"),
         ]
         headline = '<div class="headline">' + "".join(
             f'<div><span class="v">{v}</span><span class="k">{k}</span></div>' for v, k in cells
@@ -307,7 +312,14 @@ def render_html(
         "channel": "tested on channels never seen in training",
         "random": "tested on randomly held-out videos",
     }.get(meta["split"], html.escape(str(meta["split"])))
+    from .pipeline import encoder_note, held_out_text
+
     weight = meta.get("blend_weight", 1.0)
+    # a blend weight of 0 ships LightGBM alone: the network then doesn't shape any prediction
+    what = "A neural network (blended with LightGBM)" if 0 < weight < 1 else (
+        "A LightGBM model" if weight <= 0 else "A neural network")  # fmt: skip
+    note_text = encoder_note(meta)
+    enc_note = f" ({html.escape(note_text)})" if note_text else ""
     blend_item = (
         f"<li>The shipped model blends the network ({weight:.0%}) with a LightGBM model "
         f"({1 - weight:.0%}); the mix was chosen on an inner split of the training data.</li>"
@@ -328,7 +340,7 @@ def render_html(
   <header>
     <span class="eyebrow">ytviews v{html.escape(meta.get("version", ""))} · model report</span>
     <h1>How many {target} will a video get?</h1>
-    <p class="lead">A neural network that predicts a YouTube video's {target} from what is
+    <p class="lead">{what} that predicts a YouTube video's {target} from what is
     known before it goes live: title, description, thumbnail, category, length, upload time
     and the channel's size and recent results. It gives a range, not a single number.
     {verdict}</p>
@@ -343,7 +355,7 @@ def render_html(
   {headline}
   <section>
     <h2>Against simpler models</h2>
-    <p>All models were {split_text} ({meta["test_size"]:.0%} of videos held out). Typical
+    <p>All models were {split_text} ({html.escape(held_out_text(meta))}). Typical
     error is the median factor between prediction and truth: 1.5× means half the predictions
     were within 50% of the real count.</p>
     {_metrics_table(meta["metrics"])}
@@ -351,7 +363,7 @@ def render_html(
   {scatter}
   {_segments(meta.get("coverage_by_segment") or {}, cover)}
   <section>
-    <h2>What the network relies on</h2>
+    <h2>What the model relies on</h2>
     <p>How much the test error grows when one group of inputs is shuffled between videos.
     Longer bars mean the model leans on that information more.</p>
     {_importance(meta.get("importance", {}))}
@@ -362,7 +374,7 @@ def render_html(
       <li>Target: log of {target} at the moment they were fetched; the video's age at that
       moment is an input, so the model can predict {target} after 1 day, 1 week or 1 year.</li>
       <li>Text encoder: <code>{html.escape(meta.get("text_encoder", "?"))}</code>; thumbnails:
-      <code>{html.escape(str(meta.get("image_encoder", "none")))}</code>.</li>
+      <code>{html.escape(str(meta.get("image_encoder", "none")))}</code>{enc_note}.</li>
       <li>Wide-and-deep network with one tower per input; the channel's context gates the
       text, and a quantile head outputs {q_text}.</li>
       <li>Ensemble of {ensemble} networks, early stopping,

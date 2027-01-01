@@ -890,6 +890,17 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   sample from 1-5 channels alarms 13-17% of the time. A channel-resampled bound cut those
   false alarms but missed real degradations more often, while a false alarm only costs a
   retrain that the keep-better gate judges.
+- Reports (HTML, report.md, MODEL_CARD.md): a metric that isn't a number shows "–" instead
+  of "nan×", "nan%" or "nan higher than the best baseline" (the HTML table's bars were
+  `width:nanpx`). A blend that gave the network 0% is described as a LightGBM model, and the
+  importance section is "What the model relies on" (it always measured the shipped blend).
+  The held-out share is what was counted ("54 of 265 videos held out"; `held_out` in
+  meta.json) instead of `test_size` called "of videos" for every split. When the scored
+  model used other encoders than the saved refit (`evaluated_with`), the reports say so. An
+  earlier run's report files in the same folder are removed before the new model is saved,
+  so a stopped run or a missing matplotlib can't leave another model's plot next to it.
+- Tests: the live-forecast property test now expects the round-130 refusal of views older
+  than the video; which examples hit it depends on today's date, and from 2027 some did.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

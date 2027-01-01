@@ -159,6 +159,12 @@ def test_live_forecasts_are_ordered_and_never_below_what_is_seen(predictor, vide
             with pytest.raises(ValueError, match="not in the past"):
                 predictor.track(video, observed, age)
             return
+        if published + timedelta(days=age) > video._now() + timedelta(hours=1):
+            # views older than the video (round 130): refused too. Which examples these are
+            # depends on today's date, so they are checked here rather than drawn around.
+            with pytest.raises(ValueError, match="older than the video"):
+                predictor.track(video, observed, age)
+            return
     nc = predictor.track(video, observed, age)
     f = nc.forecast
     assert (f["days"] > age).all() or len(f) == 1
