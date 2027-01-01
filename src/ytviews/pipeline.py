@@ -22,6 +22,7 @@ from .evaluate import (
     permutation_importance,
     regression_metrics,
     split_frame,
+    split_groups,
 )
 from .features import (
     FeatureBuilder,
@@ -77,7 +78,7 @@ def _fit_regressor(df, features, config, log, context_dropout, target="views", s
         log_views(df[target].to_numpy()),
         # members stop early and calibrate on held-out videos; a channel split holds out whole
         # channels, so they do too, or the range is set on channels the member has seen
-        groups=df["channel_id" if split == "channel" else "video_id"].to_numpy(),
+        groups=split_groups(df, split),
         log=log,
         augmented=augmented,
     )

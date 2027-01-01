@@ -905,6 +905,15 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   the whole suite passes with the clock moved to mid-2028 and to 2031, apart from the API's
   two reload tests, which compare file timestamps (not moved) with the clock.
   `scripts/clockshift.py` and a CONTRIBUTING section show how to repeat the check.
+- Tuning: videos without a channel id no longer crash a channel split's trials (their
+  early-stopping groups now use `evaluate.split_groups`, shared with training). Tuning is
+  refused up front with fewer than 10 inner-validation videos (configs were ranked on 2 or 3
+  rows) or, for a channel split, fewer than two channels to train on (an unclear sklearn
+  error). A trial that diverges is recorded as failed and the search goes on (one used to
+  lose the whole search). `--out` in a missing folder is created instead of failing after
+  the last trial. The tuned config records the encoders it was tuned with and how many test
+  videos share the time split's cutoff: `train` and `update` now warn when the encoders
+  differ, or when the same cutoff puts more tied videos, ones tuning scored on, in the test.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

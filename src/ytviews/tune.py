@@ -17,7 +17,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from .evaluate import split_frame
+from .evaluate import split_frame, split_groups
 from .features import (
     FeatureBuilder,
     add_channel_history,
@@ -36,6 +36,9 @@ SEARCH_SPACE: dict[str, Callable[[np.random.Generator], Any]] = {
     "augmented_weight": lambda r: float(r.uniform(0.1, 0.6)),
     "batch_size": lambda r: int(r.choice([64, 128, 256])),
 }
+
+
+MIN_TUNE_VIDEOS = 10  # inner-validation videos needed to rank configurations
 
 
 def sample_config(base: TrainConfig, rng: np.random.Generator) -> TrainConfig:
@@ -80,6 +83,15 @@ def tune(
     if len(iva) == 0 or len(itr) == 0:
         raise ValueError(f"Too little data for a '{split}' inner validation split to tune on")
     inner, val = train.iloc[itr].reset_index(drop=True), train.iloc[iva].reset_index(drop=True)
+    # configs ranked on a handful of rows are ranked by noise (as the blend weight, which
+    # needs as many); trials stop early on held-out channels, so a channel split needs two
+    n_val = int(val["video_id"].nunique())
+    if n_val < MIN_TUNE_VIDEOS:
+        raise ValueError(f"only {n_val} videos to score configurations on (at least "
+                         f"{MIN_TUNE_VIDEOS} needed); collect more data before tuning")  # fmt: skip
+    if split == "channel" and len(set(split_groups(inner, split))) < 2:
+        raise ValueError("a channel split needs at least two channels to train each trial on; "
+                         "collect more channels or tune with --split time")  # fmt: skip
     log(f"Tuning on {len(inner)} rows, scoring on {len(val)} inner-validation rows")
 
     features = FeatureBuilder(text_encoder=text_encoder, image_encoder=image_encoder).fit(inner)
@@ -97,17 +109,24 @@ def tune(
             cfg, features.n_numeric, features.embed_dims, features.n_categories, features.age_stats
         )
         # held-out channels for a channel split, as training's members (pipeline._fit_regressor)
-        groups = aug["channel_id" if split == "channel" else "video_id"].to_numpy()
-        reg.fit(x_aug, y_aug, groups=groups, augmented=augmented)
-        q = reg.predict_quantiles(x_val)
-        mae = float(np.abs(q[:, reg.quantiles.index(0.5)] - y_val).mean())
-        coverage = float(((y_val >= q[:, 0]) & (y_val <= q[:, -1])).mean())
+        try:
+            reg.fit(x_aug, y_aug, groups=split_groups(aug, split), augmented=augmented)
+            q = reg.predict_quantiles(x_val)
+            mae = float(np.abs(q[:, reg.quantiles.index(0.5)] - y_val).mean())
+            coverage = float(((y_val >= q[:, 0]) & (y_val <= q[:, -1])).mean())
+        except ValueError as exc:  # diverged (no finite loss): a failed trial, not a failed search
+            log(f"  trial {trial:>2}: failed ({exc})")
+            mae, coverage = float("inf"), float("nan")
+        if not np.isfinite(mae):
+            mae = float("inf")
         rows.append({"trial": trial, "val_mae": mae, "val_coverage": coverage}
                     | {k: getattr(cfg, k) for k in SEARCH_SPACE})  # fmt: skip
         best = min(r["val_mae"] for r in rows)
         log(f"  trial {trial:>2}: val MAE {mae:.3f}  (best {best:.3f})")
 
     trials = pd.DataFrame(rows).sort_values("val_mae").reset_index(drop=True)
+    if not np.isfinite(trials["val_mae"].iloc[0]):
+        raise ValueError("every trial failed (training diverged); nothing to choose from")
     best_params = {k: trials.iloc[0][k] for k in SEARCH_SPACE}
     best_cfg = replace(
         base,
@@ -124,6 +143,7 @@ def save_config(cfg: TrainConfig, path: str | Path, **tuned_with: Any) -> None:
     it is used with a different test set."""
     tuned_with = {k: v for k, v in tuned_with.items() if v is not None}  # e.g. no test_from
     data = cfg.to_dict() | ({"tuned_with": tuned_with} if tuned_with else {})
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
     Path(path).write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
@@ -140,9 +160,15 @@ def tuned_mismatch(tuned: dict, now: dict) -> str | None:
     # the test set's first publish time: older videos collected since (a new channel's back
     # catalogue) move a time split's cutoff back into the rows tuning scored on
     test_from = now.pop("test_from", None)
-    if (test_from is not None and tuned.get("test_from") is not None
-            and pd.Timestamp(test_from) < pd.Timestamp(tuned["test_from"])):  # fmt: skip
-        differ["test_from"] = (tuned["test_from"], test_from)
+    tied = now.pop("test_tied", None)
+    if test_from is not None and tuned.get("test_from") is not None:
+        if pd.Timestamp(test_from) < pd.Timestamp(tuned["test_from"]):
+            differ["test_from"] = (tuned["test_from"], test_from)
+        # videos published at the cutoff itself are split by id: more of them in the test set
+        # now are ones tuning had (newest first, so in its inner validation)
+        elif (pd.Timestamp(test_from) == pd.Timestamp(tuned["test_from"]) and tied is not None
+              and tuned.get("test_tied") is not None and tied > tuned["test_tied"]):  # fmt: skip
+            differ["test_tied"] = (tuned["test_tied"], tied)
     if now.get("split") == "time":
         now.pop("split_seed", None)
         now.pop("videos", None)
@@ -158,6 +184,18 @@ def test_from(df: pd.DataFrame, split: str, test_size: float, seed: int) -> str 
     if not len(test):
         return None
     return pd.Timestamp(df["published_at"].iloc[test].min()).isoformat()
+
+
+def test_tied(df: pd.DataFrame, split: str, test_size: float, seed: int) -> int | None:
+    """For a time split, how many test videos were published at its first publish time."""
+    if split != "time" or df.empty:
+        return None
+    _, test = split_frame(df, split, test_size=test_size, seed=seed)
+    if not len(test):
+        return None
+    rows = df.iloc[test]
+    first = rows["published_at"].min()
+    return int(rows.loc[rows["published_at"] == first, "video_id"].nunique())
 
 
 def load_config(path: str | Path) -> TrainConfig:

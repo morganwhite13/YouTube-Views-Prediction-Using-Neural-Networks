@@ -392,21 +392,26 @@ def train(
     cfg = dataclasses.replace(cfg, **{k: v for k, v in overrides.items() if v is not None})
     tuned: dict = {}
     if config is not None:
-        from .tune import test_from, tuned_mismatch
+        from .tune import test_from, test_tied, tuned_mismatch
 
         tuned = json.loads(config.read_text(encoding="utf-8")).get("tuned_with", {})
         # the seed draws a channel / random split (time ignores it); so does the data
         now = {"split": split, "test_size": test_size, "target": target,
                "all_snapshots": all_snapshots, "split_seed": cfg.seed,
                "videos": int(df["video_id"].nunique()),
-               "test_from": test_from(df, split, test_size, cfg.seed)}  # fmt: skip
+               "test_from": test_from(df, split, test_size, cfg.seed),
+               "test_tied": test_tied(df, split, test_size, cfg.seed),
+               "text_encoder": encoder, "image_encoder": image_encoder}  # fmt: skip
         said = tuned_mismatch(tuned, now)
         if said:
+            enc_only = all(k.split("=")[0] in ("text_encoder", "image_encoder")
+                           for k in said.split(", "))  # fmt: skip
             typer.secho(
-                f"Warning: {config} was tuned with {said}; this training may test on rows the "
-                "tuning was scored on.",
+                f"Warning: {config} was tuned with {said}; "
+                + ("its settings were chosen for other input features." if enc_only else
+                   "this training may test on rows the tuning was scored on."),
                 fg="yellow",
-            )
+            )  # fmt: skip
     meta = run_experiment(
         df,
         out,
@@ -1783,18 +1788,24 @@ def tune(
 ) -> None:
     """Search hyperparameters on an inner validation split (the test set is never used)."""
     _check_split(split)
-    from .tune import save_config, test_from
+    from .tune import save_config, test_from, test_tied
     from .tune import tune as run_tune
 
     df = _load_training_frame(db)
-    best, table = run_tune(
-        df, n_trials=trials, split=split, test_size=test_size, text_encoder=encoder,
-        image_encoder=image_encoder, seed=seed, log=typer.echo,
-    )  # fmt: skip
-    # everything that decides which rows the tuning scored on, so `train` can warn on a mismatch
+    try:
+        best, table = run_tune(
+            df, n_trials=trials, split=split, test_size=test_size, text_encoder=encoder,
+            image_encoder=image_encoder, seed=seed, log=typer.echo,
+        )  # fmt: skip
+    except ValueError as exc:  # too little data, every trial diverged
+        raise typer.BadParameter(str(exc)) from exc
+    # everything that decides which rows the tuning scored on, so `train` can warn on a
+    # mismatch, and the input features the settings were chosen for
     save_config(best, out, split=split, test_size=test_size, split_seed=best.seed,
                 target="views", all_snapshots=True, videos=int(df["video_id"].nunique()),
-                test_from=test_from(df, split, test_size, best.seed))  # fmt: skip
+                test_from=test_from(df, split, test_size, best.seed),
+                test_tied=test_tied(df, split, test_size, best.seed),
+                text_encoder=encoder, image_encoder=image_encoder)  # fmt: skip
     table.to_csv(out.with_suffix(".trials.csv"), index=False)
     typer.echo(table.head(5).to_string(index=False, float_format=lambda v: f"{v:.4g}"))
     typer.echo(f"\nBest config written to {out}; use it with `ytviews train --config {out}`")
@@ -2092,7 +2103,7 @@ def update(
 
         cfg = TrainConfig()
         if old.get("train_config"):
-            from .tune import config_from_dict, test_from, tuned_mismatch
+            from .tune import config_from_dict, test_from, test_tied, tuned_mismatch
 
             cfg = config_from_dict(old["train_config"])
             said = tuned_mismatch(old.get("tuned_with") or {}, {
@@ -2100,6 +2111,8 @@ def update(
                 "target": old.get("target", "views"), "all_snapshots": True,
                 "split_seed": cfg.seed, "videos": int(df_all["video_id"].nunique()),
                 "test_from": test_from(df_all, old.get("split", "time"),
+                                       old.get("test_size", 0.2), cfg.seed),
+                "test_tied": test_tied(df_all, old.get("split", "time"),
                                        old.get("test_size", 0.2), cfg.seed),
             })  # fmt: skip
             if said:
