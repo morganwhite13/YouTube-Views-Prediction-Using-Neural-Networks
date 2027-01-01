@@ -23,6 +23,16 @@ DEGRADED_RATIO = 1.25  # live MAE this much above the training-time test MAE -> 
 # 30-video minimum it raises a false alarm 5% of the time, whether new videos come one by one
 # or channel by channel (4.7% / 5.0%), under 1% from 60 videos. No other test is needed.
 # That treats the training-time error as exact: it needs as many held-out videos, too.
+# Measured again (round 137, 267 held-out videos from 74 channels, drawn as "new" ones):
+# - age: the youngest videos have the smallest errors (under 7 days 0.82-0.87x the reference,
+#   the 30 youngest 0.87x), so a refresh right after uploads doesn't raise false alarms;
+# - repeated looks: checking after every new video from 30 to 100 alarms 7.9% of the time
+#   (every 10 videos to 200: 5.3%) against 4.1% for one check;
+# - few channels: 30 new videos from 1-5 channels alarm 13-17% of the time (10 channels:
+#   8%). Also requiring a channel-resampled lower bound above the reference cut that to
+#   0-8.5%, but caught a real 1.5x degradation less often (spread: 90% -> 82%; 5 channels:
+#   77% -> 57%; one channel: never). A false alarm costs one retrain that the keep-better
+#   gate then judges; a missed one keeps a worse model: the rule stays as it is.
 MIN_VIDEOS = 30
 # Videos whose prediction isn't a number are left out of the live error (one made it NaN, an
 # alarm nothing could clear); more than this share of them is itself "degraded".

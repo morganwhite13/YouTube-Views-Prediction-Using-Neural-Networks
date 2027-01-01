@@ -883,6 +883,13 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   model trained with a random or channel split gets a note that `--retrain auto` never
   retrains it; and a declined `--retrain always` no longer records a decline that silenced
   the next real alarm for 30 videos.
+- Measured the drift alarm's remaining review points on the README data (267 held-out
+  videos, 74 channels; numbers in `monitor.py`) and kept the rule: young videos have smaller
+  errors, not larger (the 30 youngest 0.87x the reference), so no age matching is needed;
+  checking after every new video raises the false-alarm rate from 4.1% to 7.9%; a live
+  sample from 1-5 channels alarms 13-17% of the time. A channel-resampled bound cut those
+  false alarms but missed real degradations more often, while a false alarm only costs a
+  retrain that the keep-better gate judges.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
