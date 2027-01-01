@@ -991,6 +991,16 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   (the reviewer's point that its trees can already drop below the floor, so the network's
   growth counts part of the drop twice). Same data and config, two seeds: test MAE
   0.525/0.522 -> 0.529/0.529, worse.
+- README results reproduce: `ytviews synth --now TIME` dates the synthetic data relative to
+  a fixed time instead of the clock. The table no longer reproduced (blend MAE 0.529 and
+  coverage 75-77% when re-run on 1 January 2027, against 0.494 and 88% listed). Investigated:
+  no code regression. On the December data regenerated with the clock set back, the commit
+  that measured the table and the current code give the same 0.497 and 87%. Generated two
+  days later, the same seed gives other weekdays and hours of day for the uploads, which
+  alone moves the blend to 0.518 and 80% on the same config (the re-tuned config then did a
+  little worse again: tuning noise). The table is re-measured with the current code on
+  `--now 2026-12-30T09:45:00Z` (tuned, two seeds): blend 0.497/0.502, coverage 87%/87%, by
+  group 82-91%; the backtest 0.555 for the blend (0.556 listed before).
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

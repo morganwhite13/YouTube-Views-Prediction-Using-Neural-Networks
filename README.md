@@ -354,7 +354,7 @@ code, so only load model folders you trust.
 
 `ytviews train` writes `report.md`, `report.png`, `MODEL_CARD.md` (intended use, data,
 scores, limitations), `test_predictions.csv` and `meta.json` next to the model, and `ytviews report --html` turns them into a shareable page. The table below uses
-**synthetic data** (`ytviews synth`, time-based split), so it shows the machinery working, not
+**synthetic data** (`ytviews synth --now 2026-12-30T09:45:00Z`, time-based split), so it shows the machinery working, not
 real-world accuracy. For real numbers, `ytviews benchmark` does the whole job with your API key:
 it collects a dataset within the daily quota (run it on a few days to grow it), trains with a
 time split and an unseen-channel split, and writes `models/benchmark/REAL_RESULTS.md` with
@@ -362,35 +362,38 @@ both tables and a short one to paste here.
 
 | model | MAE (log) | R² (log) | median factor error | within 2× | p10–p90 coverage |
 |---|---|---|---|---|---|
-| **ytviews (network + LightGBM blend), tuned** | **0.494** | **0.885** | **1.51×** | **74%** | 88% |
-| neural net only, tuned | 0.505 | 0.878 | 1.52× | 74% | 86% |
-| LightGBM (all features) | 0.551 | 0.856 | 1.56× | 69% | – |
-| ridge (all features) | 0.610 | 0.808 | 1.60× | 65% | – |
-| channel heuristic | 0.727 | 0.743 | 1.80× | 56% | – |
-| global median | 1.565 | −0.093 | 4.09× | 26% | – |
+| **ytviews (network + LightGBM blend), tuned** | **0.497** | **0.883** | **1.52×** | **73%** | 87% |
+| neural net only, tuned | 0.507 | 0.876 | 1.53× | 74% | 86% |
+| LightGBM (all features) | 0.550 | 0.856 | 1.58× | 68% | – |
+| ridge (all features) | 0.609 | 0.808 | 1.60× | 65% | – |
+| channel heuristic | 0.727 | 0.744 | 1.80× | 56% | – |
+| global median | 1.566 | −0.093 | 4.09× | 26% | – |
 
-*Median factor error 1.51× = the typical prediction is within ~1.5× of the true view count.
-A second training seed gives 0.500 for the blend (88% coverage). The test set is the newest
+*Median factor error 1.52× = the typical prediction is within ~1.5× of the true view count.
+A second training seed gives 0.502 for the blend (87% coverage). The test set is the newest
 videos, and over a third of them are under a week old, as in a real collection of recent
 uploads. Regenerated in December 2026 on fixed synthetic data: earlier versions had view
 counts that went down between snapshots for a fifth of videos and uploads out of date order,
 and before that, leaks (a video's own future views in its channel average, channel history
 taken after publishing). Re-measured once more after the synthetic channels got a snapshot
 from the previous refresh, as real collections have. Numbers across those versions aren't
-comparable.*
+comparable. Re-measured in January 2027 with the current code. The synthetic data is dated
+relative to when it's generated, so `--now` pins it: without it, a later run gets other
+weekdays and hours of day for the same uploads, and other numbers (generated on 1 January
+2027: blend MAE 0.52–0.53, coverage 77–80%).*
 
 The synthetic data includes videos whose views keep growing or fade over months, which no
 pre-publication signal can predict; that sets a floor on the error. The network alone and
 LightGBM trade places depending on the split (here the network is clearly ahead of LightGBM), and
 their blend (70% network here, chosen on an inner split) is at least as good as either. The
-blend's p10–p90 range is re-calibrated on that inner split too; here it covers 88% of outcomes
-(88% with the second seed too), above the 80% target, so the range is a little wide. That
+blend's p10–p90 range is re-calibrated on that inner split too; here it covers 87% of outcomes
+(87% with the second seed too), above the 80% target, so the range is a little wide. That
 is the cost of calibrating without the test set: the smaller inner-split model errs more on
-its validation videos (MAE 0.59) than the final model does on the test videos (0.49–0.50),
+its validation videos (MAE 0.59) than the final model does on the test videos (0.50),
 while its ranges are only ~5% wider, so the stretch fitted there is too generous here, mostly
-on the low side (4–5% of outcomes fall below p10, 7–8% above p90). It errs on the safe side;
+on the low side (4–5% of outcomes fall below p10, 8–9% above p90). It errs on the safe side;
 on your own data, check the coverage in the training report, which also breaks it down by
-channel size and video age (83–93% across those groups here, widest for the smallest
+channel size and video age (82–91% across those groups here, widest for the smallest
 channels).
 `ytviews tune` (16 trials, scored on an inner validation split that never touches the test
 set) chose the settings used. On real data, compare against the baselines
@@ -401,15 +404,15 @@ everything before each cutoff, test on the next slice). On the same synthetic da
 
 | model | mean MAE (log) over 4 folds | spread (std) | within 2× |
 |---|---|---|---|
-| **blend** | **0.556** | 0.040 | 68% |
-| neural net only | 0.569 | 0.037 | 68% |
-| LightGBM | 0.611 | 0.051 | 65% |
-| channel heuristic | 0.751 | 0.013 | 53% |
+| **blend** | **0.555** | 0.039 | 68% |
+| neural net only | 0.571 | 0.041 | 68% |
+| LightGBM | 0.611 | 0.053 | 65% |
+| channel heuristic | 0.751 | 0.012 | 53% |
 
-*(Tuned settings, 5-network ensembles. Each fold tests the next 366 videos by publish date.
-The blend's mix is chosen in each fold as training chooses it: 40%, 40%, 60% and 70% network.
+*(Tuned settings, 5-network ensembles. Each fold tests the next 365–366 videos by publish date.
+The blend's mix is chosen in each fold as training chooses it: 40%, 50%, 60% and 70% network.
 Counting each test video once, by its newest snapshot, gives nearly the same means: blend
-0.554, neural net 0.568.)*
+0.552, neural net 0.569. Re-measured in January 2027 with the current code.)*
 
 The blend wins in every fold. The tuning chose its settings on some of these videos, so the
 same backtest was run with the untuned defaults: blend 0.559, neural net 0.569, LightGBM 0.607

@@ -232,9 +232,30 @@ def synth(
     overwrite: Annotated[
         bool, typer.Option(help="Replace an existing database that isn't synthetic.")
     ] = False,
+    now: Annotated[
+        str | None,
+        typer.Option(
+            help="Generate as of this time (ISO 8601, e.g. 2026-12-30T09:45:00Z) instead of now: "
+            "the data is dated relative to it, so a fixed time gives the same dataset on any day."
+        ),
+    ] = None,
 ) -> None:
     """Generate a synthetic dataset (no API key needed)."""
     from .synthetic import write_synthetic_db
+
+    when = None
+    if now is not None:
+        import pandas as pd
+
+        try:
+            ts = pd.Timestamp(now)
+        except ValueError as exc:
+            raise typer.BadParameter(f"--now: not a date and time: {now!r}") from exc
+        if pd.isna(ts):
+            raise typer.BadParameter(f"--now: not a date and time: {now!r}")
+        when = (
+            ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC")
+        ).to_pydatetime()
 
     if db.exists():
         if not overwrite and not _is_synthetic_db(db):
@@ -243,7 +264,7 @@ def synth(
                 "--overwrite to replace it"
             )
         db.unlink()
-    counts = write_synthetic_db(db, n_channels=channels, snapshots=snapshots, seed=seed)
+    counts = write_synthetic_db(db, n_channels=channels, snapshots=snapshots, seed=seed, now=when)
     typer.echo(f"Wrote synthetic dataset to {db}: {counts}")
 
 
