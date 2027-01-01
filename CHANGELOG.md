@@ -901,6 +901,10 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   so a stopped run or a missing matplotlib can't leave another model's plot next to it.
 - Tests: the live-forecast property test now expects the round-130 refusal of views older
   than the video; which examples hit it depends on today's date, and from 2027 some did.
+- Checked for other dates that break as time passes: no source file hard-codes a year, and
+  the whole suite passes with the clock moved to mid-2028 and to 2031, apart from the API's
+  two reload tests, which compare file timestamps (not moved) with the clock.
+  `scripts/clockshift.py` and a CONTRIBUTING section show how to repeat the check.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

@@ -40,6 +40,19 @@ CI runs the same checks on Python 3.10, 3.12 and 3.13.
 - **Keep `legacy/` unchanged.** It is the original v1 project, kept for reference.
 - **Regenerate, don't hand-edit**, the notebook: `python notebooks/build_walkthrough.py`.
 
+## Dates that break later
+
+Tests and code must not depend on today's date. To check, run the suite with the clock
+moved forward (see `scripts/clockshift.py`):
+
+```bash
+pip install time-machine
+CLOCK_AT=2031-03-01T09:00:00Z PYTHONPATH=scripts pytest -p clockshift
+```
+
+Only the API's two reload tests may fail under it (the fake clock doesn't move file
+timestamps).
+
 ## Project layout
 
 See the "Project layout" section of the README.
