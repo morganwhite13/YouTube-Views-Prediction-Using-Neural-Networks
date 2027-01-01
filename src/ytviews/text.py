@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 from typing import Any
 
 import numpy as np
@@ -29,6 +30,9 @@ DEFAULT_SBERT_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 MULTILINGUAL_SBERT_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 _URL_RE = re.compile(r"https?://\S+")
 _MODEL_CACHE: dict[str, Any] = {}
+# The cached models are shared by every thread (the API serves requests in a thread pool);
+# HuggingFace fast tokenizers raise "Already borrowed" when two threads use one at once.
+ENCODE_LOCK = threading.RLock()
 
 
 def clean_text(text: str, max_chars: int | None = None) -> str:
@@ -136,9 +140,10 @@ class SentenceTransformerEncoder:
         texts = list(texts)
 
         def encode(batch: list[str]) -> np.ndarray:
-            return self._model().encode(
-                batch, batch_size=64, normalize_embeddings=True, show_progress_bar=False
-            )
+            with ENCODE_LOCK:
+                return self._model().encode(
+                    batch, batch_size=64, normalize_embeddings=True, show_progress_bar=False
+                )
 
         keys = [text_key(t) for t in texts]
         return cached_encode(self.model_name, keys, texts, encode, self.output_dim)

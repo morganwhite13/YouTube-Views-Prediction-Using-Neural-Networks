@@ -922,6 +922,18 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   run raises the network error instead of "raise --quota-budget". Back-off waits out the
   server's `Retry-After` (up to 2 minutes) with jitter; a rate limit that outlasts it stops
   `collect` instead of skipping every following channel as if it were deleted.
+- HTTP API (security review): every route but `/plan` now takes a body of at most one
+  thumbnail plus text (3.7 MB; `/plan` keeps 17.8 MB), and a request without the right
+  `X-API-Key` is refused before its body is read (a body of junk under the one shared limit
+  was read and parsed on the event loop by anyone). A chunked body over the limit gets 413,
+  not 400. `YTVIEWS_ALLOW_LLM` is ignored (with a warning) without `YTVIEWS_API_KEY`, and at
+  most two Claude calls run at once (more get 503). Validation errors no longer echo their
+  input (a 17 MB field came back whole). `/track` returns 422 only for the caller's own
+  mistakes (`TrackInputError`), not any ValueError from deeper down. Uploads to a model
+  without thumbnails aren't decoded, and a cleaned upload over 16 MB is refused. A key with
+  non-ASCII characters matches. The shared sentence-transformer models (text and CLIP) are
+  used by one thread at a time (their tokenizers raise "Already borrowed" otherwise).
+  `ytviews serve` warns when it listens beyond localhost with no API key.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

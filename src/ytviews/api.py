@@ -17,7 +17,8 @@ Configuration (environment variables, or ``create_app`` arguments):
   ``X-API-Key: <value>``. Set it whenever the service is reachable by anyone but you.
 * ``YTVIEWS_CORS_ORIGINS``  - comma-separated origins allowed to call the API from a browser.
 * ``YTVIEWS_ALLOW_LLM=1``   - allow ``/suggest`` with ``use_llm`` (each call is a paid Claude
-  request on the server's Anthropic account); refused otherwise.
+  request on the server's Anthropic account); refused otherwise, and ignored without
+  ``YTVIEWS_API_KEY`` (anyone could spend the credits). At most ``LLM_CONCURRENCY`` at once.
 * ``YTVIEWS_API_DOCS=0``    - turn off the interactive docs (``/docs``, ``/redoc``) and the
   ``/openapi.json`` schema, which are public even when an API key is set.
 """
@@ -66,6 +67,12 @@ from .images import MAX_UPLOAD_BYTES as MAX_THUMBNAIL_BYTES  # noqa: E402 - shar
 
 # a request body: /plan's draft and five alternative thumbnails in base64, plus text
 MAX_BODY_BYTES = 6 * (MAX_THUMBNAIL_BYTES * 4 // 3 + 4) + 1_000_000
+# every other route takes at most one thumbnail: a body that size is read and parsed (on the
+# event loop) before anything else, so each route gets no more than it can use
+SINGLE_BODY_BYTES = (MAX_THUMBNAIL_BYTES * 4 // 3 + 4) + 1_000_000
+BODY_LIMITS = {"/plan": MAX_BODY_BYTES}
+PUBLIC_PATHS = {"/health", "/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"}
+LLM_CONCURRENCY = 2  # paid Claude calls at once; more get 503 instead of filling the pool
 
 
 class Video(BaseModel):
@@ -178,12 +185,15 @@ def _decode_image(b64: str) -> bytes:
 
 
 @contextmanager
-def _materialise(video: Video, extra_images: list[str] | None = None):
+def _materialise(video: Video, extra_images: list[str] | None = None, use: bool = True):
     """Write uploaded base64 thumbnails to temp files for the duration of a request.
 
     Yields the ``VideoInput`` and the paths of ``extra_images`` (alternative thumbnails).
+    ``use=False`` (a model without thumbnails): they're ignored, not decoded.
     """
     images = [video.thumbnail_base64, *(extra_images or [])]
+    if not use:
+        images = [None]
     decoded = [_decode_image(b) if b else None for b in images]
     with tempfile.TemporaryDirectory() as tmp:
         paths = []
@@ -240,8 +250,27 @@ def create_app(
     header = APIKeyHeader(name="X-API-Key", auto_error=False)
 
     def require_key(given: str | None = Security(header)) -> None:
-        if api_key and not (given and hmac.compare_digest(given.encode(), api_key.encode())):
+        if api_key and not _key_matches(given, api_key):
             raise HTTPException(401, "missing or wrong X-API-Key header")
+
+    if allow_llm and not api_key:
+        # anyone who can reach the server could spend the operator's Anthropic credits
+        log.warning("YTVIEWS_ALLOW_LLM is set but YTVIEWS_API_KEY isn't: Claude suggestions "
+                    "stay off until a key protects them")  # fmt: skip
+        allow_llm = False
+    llm_slots = threading.BoundedSemaphore(LLM_CONCURRENCY)
+
+    @contextmanager
+    def llm_call(wanted: bool):
+        if not wanted:
+            yield
+            return
+        if not llm_slots.acquire(blocking=False):
+            raise HTTPException(503, "too many Claude suggestions at once; try again shortly")
+        try:
+            yield
+        finally:
+            llm_slots.release()
 
     api = FastAPI(
         default_response_class=_strict_json_class(),
@@ -251,13 +280,17 @@ def create_app(
         **({} if docs else {"docs_url": None, "redoc_url": None, "openapi_url": None}),
     )
     protected = [Depends(require_key)]
-    api.add_middleware(_BodyLimit, limit=MAX_BODY_BYTES)
+    api.add_middleware(_BodyLimit, limit=SINGLE_BODY_BYTES, limits=BODY_LIMITS,
+                       api_key=api_key)  # fmt: skip
 
     @api.exception_handler(RequestValidationError)
     async def _invalid(request, exc):
         # The default handler echoes each bad input back; a JSON Infinity or NaN (which the
         # parser accepts) can't be written as JSON, so the 422 became a 500
-        detail = _json_safe(jsonable_encoder(exc.errors()))
+        # ... and the input itself isn't sent back: a 17 MB field over its limit became a 17 MB
+        # error response
+        errors = [{k: v for k, v in e.items() if k not in ("input", "ctx")} for e in exc.errors()]
+        detail = _json_safe(jsonable_encoder(errors))
         return JSONResponse(status_code=422, content={"detail": detail})
 
     @api.middleware("http")
@@ -388,7 +421,7 @@ def create_app(
     @api.post("/predict", dependencies=protected)
     def predict(video: Video) -> dict:
         p = predictor()
-        with _materialise(video) as (v, _):
+        with _materialise(video, use=p.features.uses_thumbnails) as (v, _):
             pred = p.predict(v)[0]
             traj = p.trajectory(v)
         return {"prediction": pred.as_dict(), "trajectory": _records(traj)}
@@ -396,13 +429,13 @@ def create_app(
     @api.post("/compare", dependencies=protected)
     def compare(req: CompareRequest) -> dict:
         p = predictor()
-        with _materialise(req.video) as (v, _):
+        with _materialise(req.video, use=p.features.uses_thumbnails) as (v, _):
             return {"ranking": _records(p.compare_titles(v, req.titles))}
 
     @api.post("/explain", dependencies=protected)
     def explain(video: Video) -> dict:
         p = predictor()
-        with _materialise(video) as (v, _):
+        with _materialise(video, use=p.features.uses_thumbnails) as (v, _):
             ex = p.explain(v)
         return {
             "baseline_views": ex.baseline_views,
@@ -419,7 +452,10 @@ def create_app(
                 403, "Claude suggestions are disabled on this server (set YTVIEWS_ALLOW_LLM=1)"
             )
         p = predictor()
-        with _materialise(req.video) as (v, _):
+        with (
+            _materialise(req.video, use=p.features.uses_thumbnails) as (v, _),
+            llm_call(req.use_llm),
+        ):
             ranked = suggest_titles(p, v, use_llm=req.use_llm, extra=req.extra)
         return {"ranking": _records(ranked)}
 
@@ -428,10 +464,12 @@ def create_app(
         p = predictor()
         if p.target != "views":
             raise HTTPException(422, f"/track needs a views model; this model predicts {p.target}")
-        with _materialise(req.video) as (v, _):
+        from .nowcast import TrackInputError
+
+        with _materialise(req.video, use=p.features.uses_thumbnails) as (v, _):
             try:
                 nc = p.track(v, req.observed_views, req.observed_hours / 24)
-            except ValueError as exc:  # e.g. a published_at after the views were counted
+            except TrackInputError as exc:  # e.g. a published_at after the views were counted
                 raise HTTPException(422, str(exc)) from exc
         return {
             "expected_views_so_far": nc.expected_views,
@@ -447,7 +485,7 @@ def create_app(
 
         _check_timezone(req.timezone)
         p = predictor()
-        with _materialise(req.video) as (v, _):
+        with _materialise(req.video, use=p.features.uses_thumbnails) as (v, _):
             try:
                 grid = p.publish_times(v, req.timezone)
             except ZoneInfoNotFoundError as exc:
@@ -485,7 +523,11 @@ def create_app(
             )
         _check_timezone(req.timezone)
         p = predictor()
-        with _materialise(req.video, req.alt_thumbnails_base64) as (v, alts):
+        uses = p.features.uses_thumbnails
+        with (
+            _materialise(req.video, req.alt_thumbnails_base64, use=uses) as (v, alts),
+            llm_call(req.use_llm),
+        ):
             try:
                 result = make_plan(
                     p, v, extra_titles=req.alt_titles, thumbnails=alts,
@@ -533,43 +575,67 @@ def _strict_json_class():
     return StrictJSON
 
 
-class _BodyLimit:
-    """Refuses a request body over ``limit`` bytes with 413, before it is read and parsed
-    (and before the API key is checked): field limits only apply once it is all in memory."""
+def _key_matches(given: str | None, api_key: str) -> bool:
+    """Constant-time; the header as the bytes sent (Starlette decodes headers as latin-1, so a
+    non-ASCII key sent as UTF-8 never matched its UTF-8 encoding)."""
+    if not given:
+        return False
+    try:
+        sent = given.encode("latin-1")
+    except UnicodeEncodeError:
+        sent = given.encode()
+    return hmac.compare_digest(sent, api_key.encode())
 
-    def __init__(self, app, limit: int) -> None:
-        self.app, self.limit = app, limit
+
+class _BodyLimit:
+    """Refuses a request body over its route's limit with 413 before it is read and parsed,
+    and a request without the API key with 401 before its body is read at all: field limits
+    only apply once it is all in memory."""
+
+    def __init__(self, app, limit: int, limits: dict | None = None,
+                 api_key: str | None = None) -> None:  # fmt: skip
+        self.app, self.default, self.limits, self.api_key = app, limit, limits or {}, api_key
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
+        path = scope.get("path", "")
         headers = dict(scope.get("headers") or [])
+        if self.api_key and path not in PUBLIC_PATHS and scope.get("method") != "OPTIONS":
+            given = headers.get(b"x-api-key")
+            if not _key_matches(given.decode("latin-1") if given else None, self.api_key):
+                return await _refuse(send, 401, "missing or wrong X-API-Key header")
+        limit = self.limits.get(path, self.default)
         length = headers.get(b"content-length")
-        if length is not None and length.isdigit() and int(length) > self.limit:
-            return await _too_large(send, self.limit)
-        seen = 0
+        if length is not None and length.isdigit() and int(length) > limit:
+            return await _too_large(send, limit)
+        seen, over = 0, False
 
         async def counted():
-            nonlocal seen
+            nonlocal seen, over
             message = await receive()
             seen += len(message.get("body", b""))
-            if seen > self.limit:
-                raise _TooLarge
+            if seen > limit:  # FastAPI turns anything raised here into a 400: cut it short,
+                over = True  # drop whatever the app answers, and send the 413 instead
+                return {"type": "http.request", "body": b"", "more_body": False}
             return message
 
-        try:
-            await self.app(scope, counted, send)
-        except _TooLarge:
-            await _too_large(send, self.limit)
+        async def guarded(message):
+            if not over:
+                await send(message)
 
-
-class _TooLarge(Exception):
-    pass
+        await self.app(scope, counted, guarded)
+        if over:
+            await _too_large(send, limit)
 
 
 async def _too_large(send, limit: int) -> None:
-    body = json.dumps({"detail": f"request body over {limit:,} bytes"}).encode()
-    await send({"type": "http.response.start", "status": 413,
+    await _refuse(send, 413, f"request body over {limit:,} bytes")
+
+
+async def _refuse(send, status: int, detail: str) -> None:
+    body = json.dumps({"detail": detail}).encode()
+    await send({"type": "http.response.start", "status": status,
                 "headers": [(b"content-type", b"application/json"),
                             (b"content-length", str(len(body)).encode())]})  # fmt: skip
     await send({"type": "http.response.body", "body": body})

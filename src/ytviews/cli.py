@@ -1822,8 +1822,14 @@ def serve(
         import uvicorn
     except ImportError as exc:
         raise typer.BadParameter("install the API extra: pip install 'ytviews[api]'") from exc
+    import os
+
     from .api import create_app
 
+    if not os.environ.get("YTVIEWS_API_KEY") and host not in ("127.0.0.1", "localhost", "::1"):
+        typer.secho(f"Warning: serving on {host} with no YTVIEWS_API_KEY: anyone who can reach "
+                    "this port can use every endpoint. Set a key, or serve on 127.0.0.1 "
+                    "behind your own proxy.", fg="yellow", err=True)  # fmt: skip
     uvicorn.run(create_app(model), host=host, port=port)
 
 

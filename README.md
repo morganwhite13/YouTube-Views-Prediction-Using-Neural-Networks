@@ -241,7 +241,8 @@ Before exposing the API beyond your own machine (the Docker image listens on all
 * set `YTVIEWS_API_KEY`; every endpoint except `/health` then requires `X-API-Key: <value>`;
 * set `YTVIEWS_CORS_ORIGINS=https://your.site` if a web page calls it from the browser;
 * leave `YTVIEWS_ALLOW_LLM` unset unless you want callers to spend your Anthropic credits on
-  Claude title ideas (the web app hides its Claude toggles without it too);
+  Claude title ideas (the web app hides its Claude toggles without it too); the API
+  ignores it unless `YTVIEWS_API_KEY` is also set, and runs at most two such calls at once;
 * set `YTVIEWS_API_DOCS=0` to hide the interactive docs and schema (`/docs`, `/openapi.json`),
   which stay public even with an API key.
 

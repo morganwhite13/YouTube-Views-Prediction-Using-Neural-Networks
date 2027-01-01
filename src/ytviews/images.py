@@ -53,6 +53,9 @@ MAX_UPLOAD_BYTES = 2_000_000
 # later; YouTube thumbnails are at most 1280x720, so anything far beyond that is refused.
 MAX_UPLOAD_PIXELS = 4096 * 4096
 UPLOAD_FORMATS = ("JPEG", "PNG", "WEBP")
+# the clean PNG of a noisy 4096x4096 upload is ~50 MB, written to a temp file: refused past
+# this (a real thumbnail, at most 1280x720, is a few MB)
+MAX_CLEAN_BYTES = 16_000_000
 _PNG_MODES = {"1", "L", "LA", "I", "I;16", "P", "RGB", "RGBA"}  # what PNG stores as is
 
 
@@ -101,6 +104,9 @@ def clean_upload(data: bytes) -> bytes:
             raise UploadError("unreadable", "not a readable image") from exc
     if min(width, height) < MIN_SIDE:
         raise UploadError("too_small", "too small to be a thumbnail")
+    if out.tell() > MAX_CLEAN_BYTES:
+        raise UploadError("too_big", f"thumbnail is {width}x{height} of detail that doesn't "
+                          "compress; send one at most 1280x720")  # fmt: skip
     return out.getvalue()
 
 
@@ -432,9 +438,12 @@ class ClipImageEncoder:
         decode = getattr(self, "decode", 1)
 
         def embed(images: list[Any]) -> np.ndarray:
-            return np.asarray(self._model().encode(
-                images, batch_size=32, normalize_embeddings=True, show_progress_bar=False,
-            ))  # fmt: skip
+            from .text import ENCODE_LOCK  # shared models, one thread at a time (see there)
+
+            with ENCODE_LOCK:
+                return np.asarray(self._model().encode(
+                    images, batch_size=32, normalize_embeddings=True, show_progress_bar=False,
+                ))  # fmt: skip
 
         def encode(batch: list[Any]) -> np.ndarray:
             rows = np.full((len(batch), self.output_dim), np.nan, dtype=np.float32)

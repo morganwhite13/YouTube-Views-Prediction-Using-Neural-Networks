@@ -53,6 +53,11 @@ FALLBACK: dict[str, Any] = {
 }  # fmt: skip
 
 
+class TrackInputError(ValueError):
+    """Views or a publish time that can't be forecast from: the caller's to fix (the API's
+    422), unlike an error from deeper down, whose message may name server internals."""
+
+
 def snapshot_pairs(
     df: pd.DataFrame, min_ratio: float = MIN_RATIO
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -192,9 +197,9 @@ def track(
     if observed_age_days < MIN_AGE_DAYS:
         # the model's expectation is never younger than an hour (ages are clipped there in
         # training): earlier views would be compared with an hour's worth, and read as behind
-        raise ValueError("the views must be at least an hour old to compare with the model")
+        raise TrackInputError("the views must be at least an hour old to compare with the model")
     if predictor.target != "views":
-        raise ValueError(
+        raise TrackInputError(
             f"forecasting from early views needs a views model, not {predictor.target}"
         )
     nc = predictor.meta.get("nowcast") or FALLBACK
@@ -209,10 +214,12 @@ def track(
         published = video.published_at
         published = published if published.tzinfo else published.replace(tzinfo=timezone.utc)
         if published >= video._now():
-            raise ValueError("published_at is not in the past, but the video already has views")
+            raise TrackInputError(
+                "published_at is not in the past, but the video already has views"
+            )
         slack = timedelta(hours=1)  # clocks and rounding
         if published + timedelta(days=float(observed_age_days)) > video._now() + slack:
-            raise ValueError(
+            raise TrackInputError(
                 "the views are older than the video: published_at plus the age of the views "
                 "is in the future"
             )

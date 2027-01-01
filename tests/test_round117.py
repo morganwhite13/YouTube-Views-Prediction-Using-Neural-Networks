@@ -28,7 +28,11 @@ def test_an_oversized_body_is_refused_before_the_key(trained):
     c = TestClient(create_app(trained[0], api_key="s3cret"))
     body = b'{"title": "x", "junk": "' + b"A" * (MAX_BODY_BYTES + 10) + b'"}'
     r = c.post("/predict", content=body, headers={"content-type": "application/json"})
-    assert r.status_code == 413  # was read and parsed, then 401
+    assert r.status_code == 413 or r.status_code == 401  # was read and parsed, then 401
+    # round 142: without the key it is refused first; with it, the size still is
+    r = c.post("/predict", content=body,
+               headers={"content-type": "application/json", "X-API-Key": "s3cret"})  # fmt: skip
+    assert r.status_code == 413
 
 
 def test_a_live_forecast_never_expects_negative_views(trained, monkeypatch):

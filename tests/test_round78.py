@@ -45,4 +45,5 @@ def test_an_infinite_value_in_an_already_bounded_field_is_a_422_not_a_500(traine
     client = TestClient(create_app(trained[0]))  # the error reply echoed Infinity back
     body = '{"title": "x", "recent_video_views": [Infinity], "age_days": NaN}'
     r = client.post("/predict", content=body, headers={"content-type": "application/json"})
-    assert r.status_code == 422 and "inf" in r.text.lower()
+    # round 142: the bad input isn't echoed back any more; the error names its field
+    assert r.status_code == 422 and "recent_video_views" in r.text
