@@ -172,6 +172,14 @@ def _calibrate_blend(q, blended, y, quantiles) -> tuple[float, float]:
     share (10% below, 10% above), so a lopsided error distribution gets a lopsided range. A
     factor rather than a fixed shift carries over from the small inner-split network to the
     final, larger one, whose range has a different width.
+
+    How well it carries over depends on how hard the inner validation videos are next to the
+    test ones. On the README data they are harder (MAE 0.59 vs 0.50) and the range covers
+    87%; on the same generator dated two days later they are easier (0.51 vs 0.53) and it
+    covers 75-78%. Never stretching a side below the network's own calibrated half-width
+    (factors at least 1) was measured on both, two seeds each: coverage 87/88% -> 89/89% and
+    78/75% -> 85/85%, but ranges 6-22% wider and the 80% interval score worse on all four
+    (2.284/2.291/2.195/2.194 -> 2.309/2.317/2.222/2.224). Kept as it is.
     """
     mid = quantiles.index(0.5)
     lo, hi = q[:, mid] - q[:, 0], q[:, -1] - q[:, mid]

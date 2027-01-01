@@ -1001,6 +1001,13 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   little worse again: tuning noise). The table is re-measured with the current code on
   `--now 2026-12-30T09:45:00Z` (tuned, two seeds): blend 0.497/0.502, coverage 87%/87%, by
   group 82-91%; the backtest 0.555 for the blend (0.556 listed before).
+- Blend range under shifted data, measured (no change): the range is calibrated on the newest
+  training videos, as the test set is, and covers 87-88% on the README data but 75-78% on
+  the same generator dated two days later, where those videos happen to be easier than the
+  test ones. Never letting the blend's range be narrower than the network's own (stretch at
+  least 1 on each side) brings that to 85%, but the ranges are 6-22% wider and the 80%
+  interval score (width plus 10x each miss) is worse on all four runs (two dates, two
+  seeds), so the calibration stays as it is. Check the coverage in each training report.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
