@@ -847,6 +847,14 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   at the end, and brackets holding known filler ("(Official Video)", "[4K]"), are removed, so
   "Dune Part 2" and "(Vegan)" stay. An anthropic package older than the `[llm]` pin logs how
   to upgrade and falls back to the rewrites instead of failing `plan --llm` and `/plan`.
+- Explanations: a feature group the video gave no input for (no subscriber or channel
+  counts, no upload history, no duration, no language, no description) is shown as "not
+  given" instead of an effect measured against the average (the README example showed
+  `channel history x1.59` for a command that gave no history). With an OCR thumbnail
+  encoder, the thumbnail-title word overlap is its own group counted as a title change, so a
+  plan that only changes the title no longer credits part of the gain to the thumbnail. The
+  reference line reads "a video with average inputs", which is what it is (not the average
+  prediction over real videos). README example updated from a fresh demo model.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

@@ -31,7 +31,7 @@ from .suggest import suggest_titles
 PAIR_TITLES = 5  # titles tried with every thumbnail
 OPTION_LEVER = {"title": "title", "thumbnail_path": "thumbnail", "published_at": "publish time"}
 LEVERS = {"title text": "title", "title style": "title", "thumbnail": "thumbnail",
-          "publish time": "publish time"}  # fmt: skip
+          "thumbnail text vs title": "title", "publish time": "publish time"}  # fmt: skip
 
 
 @dataclass

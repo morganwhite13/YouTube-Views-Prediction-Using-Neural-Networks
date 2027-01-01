@@ -655,8 +655,13 @@ def explain(
         thumbnail=thumbnail,
     )  # fmt: skip
     ex = p.explain(video)
-    typer.echo(f"An average video after {days:g} days: ~{_fmt(ex.baseline_views)} {p.target}")
+    typer.echo(
+        f"A video with average inputs after {days:g} days: ~{_fmt(ex.baseline_views)} {p.target}"
+    )
     for r in ex.effects.itertuples():
+        if not getattr(r, "given", True):
+            typer.echo(f"  {r.group:<18} not given")
+            continue
         if not math.isfinite(r.log_effect):
             continue  # no bar for an effect that couldn't be computed
         sign = "+" if r.log_effect > 0 else "-" if r.log_effect < 0 else "="  # 0: neither

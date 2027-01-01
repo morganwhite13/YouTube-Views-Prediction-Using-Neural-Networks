@@ -47,7 +47,7 @@ def test_explain_and_suggest(trained):
     common = ["--subscribers", "100000", "--category", "20", "--model", str(model)]
     result = runner.invoke(app, ["explain", "--title", "Weekly Update", *common])
     assert result.exit_code == 0, result.output
-    assert "An average video" in result.output and "channel size" in result.output
+    assert "average inputs" in result.output and "channel size" in result.output
     result = runner.invoke(app, ["suggest", "--title", "Minecraft Hardcore Ep. 12", *common])
     assert result.exit_code == 0, result.output
     assert "[rewrite]" in result.output

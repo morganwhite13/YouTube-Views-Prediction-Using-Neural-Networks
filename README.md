@@ -177,11 +177,12 @@ Expected trajectory:
 2.  235.1K  ( 92% of best)  I Survived 100 Days in Minecraft
 3.  120.0K  ( 47% of best)  Minecraft Hardcore Ep. 12
 
-An average video after 7 days: ~46.3K views
-  channel size       x2.26   +++++++
-  channel history    x1.59   ++++
-  title text         x0.68   ---
+A video with average inputs after 7 days: ~145.4K views
+  channel size       x1.51   +++
+  publish time       x0.76   --
+  title text         x1.17   +
   ...
+  channel history    not given
 
 After 24 hours the model expected ~44.9K views; you have 60.0K (1.34x ahead of pace).
 Forecast:
