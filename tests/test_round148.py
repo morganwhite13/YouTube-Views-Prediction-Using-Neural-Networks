@@ -44,5 +44,8 @@ def test_a_fixed_now_gives_the_same_data_on_any_day(tmp_path, monkeypatch):
 
 
 def test_an_unreadable_now_is_refused(tmp_path):
+    import re
+
     r = runner.invoke(app, ["synth", "--db", str(tmp_path / "c.db"), "--now", "soon"])
-    assert r.exit_code != 0 and "--now" in r.output
+    text = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", r.output).split())  # CI colours and wraps it
+    assert r.exit_code != 0 and "not a date and time" in text
