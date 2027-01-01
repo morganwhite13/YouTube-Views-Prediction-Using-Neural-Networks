@@ -56,7 +56,13 @@ FALLBACK: dict[str, Any] = {
 def snapshot_pairs(
     df: pd.DataFrame, min_ratio: float = MIN_RATIO
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """(earliest, latest) snapshot of each video whose later age is >= ``min_ratio`` x earlier."""
+    """(earliest, latest) snapshot of each video whose later age is >= ``min_ratio`` x earlier.
+
+    Snapshots under an hour after publishing (or before it: a premiere fetched before it
+    aired, a misdated import) are left out: ``track`` refuses views that young, and ages are
+    clipped to an hour, so such a snapshot would be scored as an hour's views."""
+    raw = (df["fetched_at"] - df["published_at"]).dt.total_seconds() / 86400.0
+    df = df[raw.to_numpy() >= MIN_AGE_DAYS]
     df = df.assign(_age=age_days(df)).sort_values(["video_id", "fetched_at"])
     first = df.groupby("video_id").head(1).set_index("video_id")
     last = df.groupby("video_id").tail(1).set_index("video_id")
@@ -67,13 +73,22 @@ def snapshot_pairs(
     )
 
 
+def _surprises(features, reg, early: pd.DataFrame, late: pd.DataFrame):
+    """(early surprise, late surprise). The late one is measured against the model's view of
+    the *early* snapshot at the later age, as ``track`` forecasts: the late row's own inputs
+    (its channel's statistics, fetched then) are not known at the early age."""
+    e1 = log_views(early["views"].to_numpy()) - reg.predict(features.transform(early))
+    later = early.assign(fetched_at=late["fetched_at"].to_numpy())
+    e2 = log_views(late["views"].to_numpy()) - reg.predict(features.transform(later))
+    return e1, e2
+
+
 def fit_nowcast(features: FeatureBuilder, reg: NeuralRegressor, df: pd.DataFrame) -> dict:
     """Calibrate the persistence of early surprises on (ideally held-out) snapshot pairs."""
     early, late = snapshot_pairs(df)
     if len(early) < MIN_PAIRS:
         return dict(FALLBACK, n_pairs=len(early))
-    e1 = log_views(early["views"].to_numpy()) - reg.predict(features.transform(early))
-    e2 = log_views(late["views"].to_numpy()) - reg.predict(features.transform(late))
+    e1, e2 = _surprises(features, reg, early, late)
     la = np.log1p(age_days(early).to_numpy())
     horizon = np.log(age_days(late).to_numpy() / age_days(early).to_numpy())
     x = np.column_stack([np.ones_like(e1), e1, e1 * la])
@@ -91,6 +106,8 @@ def fit_nowcast(features: FeatureBuilder, reg: NeuralRegressor, df: pd.DataFrame
         "resid_q": [float(np.quantile(resid, 0.1)), float(np.quantile(resid, 0.9))],
         "n_pairs": int(len(e1)),
         "calibrated": True,
+        # the early ages the fit saw, log1p(days): the age term isn't extrapolated beyond them
+        "age_range": [float(la.min()), float(la.max())],
     }
     if enough:
         s, *_ = np.linalg.lstsq(np.column_stack([np.ones_like(horizon), horizon]),
@@ -114,9 +131,8 @@ def recentre(nowcast: dict, features: FeatureBuilder, reg: NeuralRegressor, df: 
     early, late = snapshot_pairs(df)
     if len(early) < MIN_PAIRS:
         return nowcast
-    e1 = log_views(early["views"].to_numpy()) - reg.predict(features.transform(early))
-    e2 = log_views(late["views"].to_numpy()) - reg.predict(features.transform(late))
-    la = np.log1p(age_days(early).to_numpy())
+    e1, e2 = _surprises(features, reg, early, late)
+    la = _clip_age(nowcast, np.log1p(age_days(early).to_numpy()))
     horizon = np.log(age_days(late).to_numpy() / age_days(early).to_numpy())
     # the mean, as the least-squares fit's intercept: the stored residual range is around it
     if nowcast.get("form") == DECAY:
@@ -128,9 +144,16 @@ def recentre(nowcast: dict, features: FeatureBuilder, reg: NeuralRegressor, df: 
     return dict(nowcast, a=a)
 
 
+def _clip_age(nc: dict, la):
+    """``log1p(age)`` held to the early ages the fit saw (models saved before: unclipped). When
+    they all sit near one age, b and c are only known together there."""
+    bounds = nc.get("age_range")
+    return np.clip(la, *bounds) if bounds else la
+
+
 def surprise_ahead(nc: dict, e1, age_early, horizon):
     """The surprise expected ``horizon`` = log(age ratio) after one of ``e1`` at ``age_early``."""
-    la = np.log1p(age_early)
+    la = _clip_age(nc, np.log1p(age_early))
     if nc.get("form") == DECAY:
         return nc["a"] + e1 * np.maximum(1 + horizon * (nc["b"] + nc["c"] * la), 0.0)
     fitted = nc["a"] + e1 * (nc["b"] + nc["c"] * la)
@@ -187,6 +210,12 @@ def track(
         published = published if published.tzinfo else published.replace(tzinfo=timezone.utc)
         if published >= video._now():
             raise ValueError("published_at is not in the past, but the video already has views")
+        slack = timedelta(hours=1)  # clocks and rounding
+        if published + timedelta(days=float(observed_age_days)) > video._now() + slack:
+            raise ValueError(
+                "the views are older than the video: published_at plus the age of the views "
+                "is in the future"
+            )
     now = replace(video, age_days=float(observed_age_days))
     m1 = float(reg.predict(feats.transform(pd.DataFrame([now.to_row()])))[0])
     e1 = float(log_views(observed_views)) - m1
@@ -214,6 +243,8 @@ def track(
     else:  # uncalibrated: keep the model's own (wider) range around the shifted median
         low = np.log1p(base["low"].to_numpy()) + shift
         high = np.log1p(base["high"].to_numpy()) + shift
+    # a range around the median: skewed residuals can put their 10% quantile above zero
+    low, high = np.minimum(low, median), np.maximum(high, median)
     floor = float(observed_views)  # cumulative views never go down
     out = pd.DataFrame(
         {

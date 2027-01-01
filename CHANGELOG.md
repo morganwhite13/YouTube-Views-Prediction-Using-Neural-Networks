@@ -821,6 +821,14 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   local write failure (disk full) is logged as such instead of being counted as the server
   being unreachable and stopping the batch.
 - README: a thumbnail replaced on YouTube is not downloaded again (a limitation).
+- Early-views forecast (`track`): snapshots under an hour after publishing (or before it)
+  are no longer calibration pairs, as `track` refuses views that young. The later surprise
+  is measured against the model's view of the early snapshot at the later age, as `track`
+  forecasts, not against the later row's own channel statistics (measured on the README data:
+  held-out log error 0.1095 → 0.1092, coverage 0.795 → 0.792, a consistency fix). The age
+  term is held to the early ages the fit saw (a 60-day-old video's lead could come out
+  doubled), the range always contains the median, and views older than the video
+  (`published_at` plus their age in the future) are refused.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
