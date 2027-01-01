@@ -47,6 +47,63 @@ MIN_SIDE = 8  # pixels: a tracking pixel or a broken download is no thumbnail
 YOUTUBE_FRAMES = {(120, 90), (480, 360), (640, 480)}
 
 
+# Uploaded thumbnails (the API, the web app) are checked before anything is decoded.
+MAX_UPLOAD_BYTES = 2_000_000
+# A small, highly compressible PNG can declare an enormous image that is only decoded
+# later; YouTube thumbnails are at most 1280x720, so anything far beyond that is refused.
+MAX_UPLOAD_PIXELS = 4096 * 4096
+UPLOAD_FORMATS = ("JPEG", "PNG", "WEBP")
+_PNG_MODES = {"1", "L", "LA", "I", "I;16", "P", "RGB", "RGBA"}  # what PNG stores as is
+
+
+class UploadError(ValueError):
+    """An uploaded thumbnail that is refused. ``kind``: too_big, too_many_pixels,
+    not_an_image, unreadable or too_small (an HTTP status each, in the API)."""
+
+    def __init__(self, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
+def clean_upload(data: bytes) -> bytes:
+    """An uploaded image as a clean PNG of the same pixels, or :class:`UploadError`.
+
+    Only JPEG, PNG and WebP are opened (Pillow would otherwise also open EPS, decoded by
+    Ghostscript if installed, PSD, TIFF and others), the size is checked from the header
+    before anything is decoded, and the whole image is decoded now (``verify()`` checks
+    almost nothing in a JPEG). Transparency, bit depth and the orientation tag are kept:
+    each model's encoder reads the image as it was trained to (:data:`DECODE_VERSION`).
+    """
+    import io
+
+    from PIL import Image
+
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise UploadError("too_big", "thumbnail is larger than 2 MB")
+    try:
+        img = Image.open(io.BytesIO(data), formats=UPLOAD_FORMATS)
+    except Exception as exc:  # noqa: BLE001 - any decoder error means "not an image"
+        raise UploadError("not_an_image", "not a readable JPEG, PNG or WebP image") from exc
+    with img:
+        width, height = img.size
+        if width * height > MAX_UPLOAD_PIXELS:
+            raise UploadError(
+                "too_many_pixels", f"thumbnail is {width}x{height}; at most 4096x4096 is accepted"
+            )
+        try:
+            img.load()
+            exif = img.getexif()
+            if img.mode not in _PNG_MODES:  # CMYK, YCbCr...: no PNG form
+                img = img.convert("RGBA" if "A" in img.mode else "RGB")
+            out = io.BytesIO()
+            img.save(out, format="PNG", exif=exif)
+        except Exception as exc:  # noqa: BLE001
+            raise UploadError("unreadable", "not a readable image") from exc
+    if min(width, height) < MIN_SIDE:
+        raise UploadError("too_small", "too small to be a thumbnail")
+    return out.getvalue()
+
+
 def _normalise(img):
     """Decode version 2 of an open PIL image (see :data:`DECODE_VERSION`), or None."""
     from PIL import Image, ImageOps

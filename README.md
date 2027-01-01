@@ -68,6 +68,10 @@ ytviews demo
 YTVIEWS_MODEL=models/demo streamlit run app/streamlit_app.py
 ```
 
+With `YTVIEWS_MODEL` set, the app's model folder is fixed: loading a model runs code from its
+files, so visitors of a shared app can't point it at another folder. Set
+`YTVIEWS_ALLOW_MODEL_PATH=1` to choose the folder in the page.
+
 Upgrading with models you trained earlier? A model saved before a feature change can't predict
 until retrained; `ytviews doctor` and `ytviews models` point such models out, and
 `ytviews update --model <folder>` retrains one with its saved settings.

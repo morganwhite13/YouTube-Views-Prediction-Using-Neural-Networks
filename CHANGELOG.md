@@ -863,6 +863,17 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   was always declined, so the model never refreshed); the note now says what is wrong for
   each split. A few videos the current model can't score are left out of the comparison,
   instead of making its error NaN and promoting the candidate untested.
+- Web app: uploaded thumbnails are checked as the API checks them (JPEG, PNG or WebP only, at
+  most 2 MB and 4096x4096, decoded in full; the checks now live in `images.clean_upload`,
+  shared by both), and saved once per upload as a clean PNG in a private per-session folder
+  instead of world-readable files in the system temp folder rewritten on every rerun. Drafts
+  stay out of the on-disk caches (embeddings, OCR) and image statistics, as API requests do.
+  With `YTVIEWS_MODEL` set the model folder can't be changed from the page (loading a model
+  runs code from its files); `YTVIEWS_ALLOW_MODEL_PATH=1` allows it. The early-views forecast
+  counts the publish time from now to the minute, as the CLI does (it used the hour, rounded
+  down, which could move the publish hour and the pace); hours are capped at 100 years, and
+  a forecast that fails shows an error instead of a traceback. The explanation says "average
+  inputs" and shows inputs left blank as "not given", as the CLI does.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

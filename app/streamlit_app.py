@@ -6,12 +6,14 @@ import math
 import os
 import re
 import tempfile
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
 
+from ytviews.cache import enter_request
 from ytviews.categories import CATEGORY_NAMES
 from ytviews.drafts import (
     delete_draft,
@@ -24,6 +26,9 @@ from ytviews.evaluate import OURS_NAME
 from ytviews.predictor import Predictor, VideoInput, model_stamp
 
 st.set_page_config(page_title="ytviews - YouTube view predictor", page_icon="📈", layout="wide")
+# Everything here is someone's draft: nothing is kept in the on-disk caches (embeddings, OCR)
+# or the in-memory image statistics, as for an API request.
+enter_request()
 
 
 def fmt(n: float) -> str:
@@ -124,7 +129,16 @@ def _draft_fields() -> dict:
 
 with st.sidebar:
     st.header("Model")
-    model_path = st.text_input("Model directory", os.environ.get("YTVIEWS_MODEL", "models/latest"))
+    # Loading a model unpickles its files (which runs code): on a server (YTVIEWS_MODEL set)
+    # visitors can't point it at another folder unless YTVIEWS_ALLOW_MODEL_PATH allows it.
+    fixed_model = "YTVIEWS_MODEL" in os.environ and os.environ.get(
+        "YTVIEWS_ALLOW_MODEL_PATH", ""
+    ).lower() not in ("1", "true", "yes")
+    model_path = st.text_input(
+        "Model directory", os.environ.get("YTVIEWS_MODEL", "models/latest"), disabled=fixed_model
+    )
+    if fixed_model:
+        model_path = os.environ["YTVIEWS_MODEL"]
     try:
         model_key = _model_key(model_path)
         predictor = load_model(model_key)
@@ -220,27 +234,39 @@ with col2:
 UPLOAD_NAMES: dict[str, str] = st.session_state.setdefault("upload_names", {})
 
 
-def _readable(path: Path, name: str) -> bool:
-    """An unreadable upload (HEIC renamed .jpg, a truncated file) would quietly be scored as
-    no thumbnail, or crash the edits; say so instead."""
-    from ytviews.images import _open
+def _upload_dir() -> Path:
+    """This session's own folder for uploads (private: mkdtemp makes it 0700)."""
+    folder = st.session_state.get("upload_dir")
+    if not folder or not Path(folder).is_dir():
+        folder = st.session_state["upload_dir"] = tempfile.mkdtemp(prefix="ytviews_app_")
+    return Path(folder)
 
-    if _open(path) is None:
-        st.error(f"{name} isn't a readable image (JPEG, PNG or WebP); it was left out.")
-        return False
-    return True
+
+def _store_upload(f, prefix: str) -> str | None:
+    """An uploaded thumbnail checked as the API checks it (JPEG, PNG or WebP only, at most
+    2 MB and 4096x4096, decoded in full) and saved once, as a clean PNG, in this session's
+    folder; None (with a message) if it is refused. An unreadable upload would otherwise be
+    scored as no thumbnail, or crash the edits."""
+    from ytviews.images import UploadError, clean_upload
+
+    path = _upload_dir() / f"{prefix}_{f.file_id}.png"
+    if not path.exists():  # written once per upload, not on every rerun
+        try:
+            path.write_bytes(clean_upload(f.getvalue()))
+        except UploadError as exc:
+            st.error(f"{f.name}: {exc}; it was left out.")
+            return None
+    UPLOAD_NAMES[str(path)] = f.name
+    return str(path)
 
 
 thumb_path = None
 if thumb_file is not None:
-    thumb_path = Path(tempfile.gettempdir()) / f"ytviews_thumb_{thumb_file.file_id}"
-    thumb_path.write_bytes(thumb_file.getvalue())
-    if _readable(thumb_path, thumb_file.name):
-        UPLOAD_NAMES[str(thumb_path)] = thumb_file.name
+    stored = _store_upload(thumb_file, "thumb")
+    if stored:
+        thumb_path = Path(stored)
         with col2:
             st.image(thumb_file, width=200)
-    else:
-        thumb_path = None
 
 base = VideoInput(
     title=title,
@@ -284,14 +310,7 @@ ZONES = ["UTC", "America/New_York", "America/Chicago", "America/Los_Angeles",
 
 
 def _save_uploads(files, prefix: str) -> list[str]:
-    paths = []
-    for f in files or []:
-        path = Path(tempfile.gettempdir()) / f"{prefix}_{f.file_id}"
-        path.write_bytes(f.getvalue())
-        if _readable(path, f.name):
-            UPLOAD_NAMES[str(path)] = f.name
-            paths.append(str(path))
-    return paths
+    return [p for f in files or [] if (p := _store_upload(f, prefix))]
 
 
 plan_tab, predict_tab, compare_tab, suggest_tab, time_tab, report_tab = st.tabs(
@@ -397,13 +416,17 @@ with predict_tab:
     st.subheader("Why this number?")
     ex = run(model_key, "explain", key)
     st.caption(
-        f"An average video after {days} days gets about {fmt(ex.baseline_views)} {unit}. "
-        "Each factor below multiplies that; together they give this prediction."
+        f"A video with average inputs after {days} days gets about "
+        f"{fmt(ex.baseline_views)} {unit}. Each factor below multiplies that; together they "
+        'give this prediction. Inputs you didn\'t fill in show as "not given".'
     )
+    given = ex.effects.get("given", True)
     effects = ex.effects.assign(
-        effect=lambda d: d["factor"].map(lambda f: f"×{f:.2f}"),
-        direction=lambda d: d["log_effect"].map(
-            lambda v: "raises" if v > 0 else "lowers" if v < 0 else "no effect"
+        effect=lambda d: d["factor"].map(lambda f: f"×{f:.2f}").where(given, "not given"),
+        direction=lambda d: (
+            d["log_effect"]
+            .map(lambda v: "raises" if v > 0 else "lowers" if v < 0 else "no effect")
+            .where(given, "not given")
         ),  # fmt: skip
     )
     st.bar_chart(effects, x="group", y="log_effect", horizontal=True, sort="-log_effect")
@@ -418,8 +441,16 @@ with predict_tab:
         else:
             t1, t2 = st.columns(2)
             seen = t1.number_input("Views so far", min_value=0, value=10_000, step=500)
-            hours = t2.number_input("Hours since publishing", min_value=1.0, value=24.0, step=1.0)
-            nc = run(model_key, "track", key, float(seen), hours / 24)
+            hours = t2.number_input("Hours since publishing", min_value=1.0,
+                                    max_value=36_500 * 24.0, value=24.0, step=1.0)  # fmt: skip
+            # published `hours` before now, to the minute, as the CLI counts it (the form's
+            # hour-rounded clock could move the publish hour, and the pace, by one)
+            live = replace(base, as_of=datetime.now(timezone.utc).replace(second=0, microsecond=0))
+            try:
+                nc = run(model_key, "track", _key(live), float(seen), hours / 24)
+            except (ValueError, OverflowError) as exc:
+                st.error(f"Can't forecast from these numbers: {exc}")
+                st.stop()
             pace = nc.vs_expected
             st.metric(
                 "Pace vs the model's expectation",
@@ -471,7 +502,7 @@ with compare_tab:
         if st.button("Try simple edits", key="thumb_tips"):
             from ytviews.planner import thumbnail_tips
 
-            out_dir = Path(tempfile.gettempdir()) / f"ytviews_tips_{thumb_file.file_id}"
+            out_dir = _upload_dir() / f"tips_{thumb_file.file_id}"
             tips = thumbnail_tips(predictor, base, str(thumb_path), out_dir)
             best = tips.iloc[0]
             if best["edit"] != "original" and best["vs_original"] > 1.02:

@@ -27,7 +27,6 @@ from __future__ import annotations
 import base64
 import binascii
 import hmac
-import io
 import json
 import logging
 import math
@@ -63,13 +62,10 @@ log = logging.getLogger(__name__)
 # they have stayed the same for this long, so it never loads new files mixed with old ones.
 RELOAD_SETTLE_S = 2.0
 
-MAX_THUMBNAIL_BYTES = 2_000_000
+from .images import MAX_UPLOAD_BYTES as MAX_THUMBNAIL_BYTES  # noqa: E402 - shared with the app
+
 # a request body: /plan's draft and five alternative thumbnails in base64, plus text
 MAX_BODY_BYTES = 6 * (MAX_THUMBNAIL_BYTES * 4 // 3 + 4) + 1_000_000
-# A small, highly compressible PNG can declare an enormous image that is only decoded
-# later; YouTube thumbnails are at most 1280x720, so anything far beyond that is refused.
-MAX_THUMBNAIL_PIXELS = 4096 * 4096
-ALLOWED_FORMATS = ("JPEG", "PNG", "WEBP")
 
 
 class Video(BaseModel):
@@ -163,7 +159,7 @@ class PlanRequest(BaseModel):
     use_llm: bool = Field(False, description="Also ask Claude for title ideas (paid API call)")
 
 
-_PNG_MODES = {"1", "L", "LA", "I", "I;16", "P", "RGB", "RGBA"}  # what PNG stores as is
+_UPLOAD_STATUS = {"too_big": 413, "too_many_pixels": 413}  # the rest: 422
 
 
 def _decode_image(b64: str) -> bytes:
@@ -171,42 +167,14 @@ def _decode_image(b64: str) -> bytes:
         data = base64.b64decode(b64, validate=True)
     except (binascii.Error, ValueError) as exc:
         raise HTTPException(422, "thumbnail_base64 is not valid base64") from exc
-    if len(data) > MAX_THUMBNAIL_BYTES:
-        raise HTTPException(413, "thumbnail is larger than 2 MB")
-    from PIL import Image
+    from .images import UploadError, clean_upload
 
     try:
-        # Only the documented formats: Pillow would otherwise also open EPS (decoded by
-        # Ghostscript, if installed), PSD, TIFF and others, and they'd be decoded again later.
-        img = Image.open(io.BytesIO(data), formats=ALLOWED_FORMATS)
-    except Exception as exc:  # noqa: BLE001 - any decoder error means "not an image"
-        raise HTTPException(
-            422, "thumbnail_base64 is not a readable JPEG, PNG or WebP image"
-        ) from exc
-    with img:
-        width, height = img.size  # from the header: checked before anything is decoded
-        if width * height > MAX_THUMBNAIL_PIXELS:
-            raise HTTPException(
-                413, f"thumbnail is {width}x{height}; at most 4096x4096 is accepted"
-            )
-        try:
-            # Decode it all now (verify() checks almost nothing in a JPEG, so a truncated one
-            # used to fail later) and pass on a clean PNG of the same pixels. Transparency,
-            # bit depth and the orientation tag are kept: each model's encoder reads the
-            # image as it was trained to (images.DECODE_VERSION), as it reads a file.
-            img.load()
-            exif = img.getexif()
-            if img.mode not in _PNG_MODES:  # CMYK, YCbCr...: no PNG form
-                img = img.convert("RGBA" if "A" in img.mode else "RGB")
-            out = io.BytesIO()
-            img.save(out, format="PNG", exif=exif)
-        except Exception as exc:  # noqa: BLE001
-            raise HTTPException(422, "thumbnail_base64 is not a readable image") from exc
-    from .images import MIN_SIDE
-
-    if min(width, height) < MIN_SIDE:
-        raise HTTPException(422, "thumbnail_base64 is too small to be a thumbnail")
-    return out.getvalue()
+        return clean_upload(data)
+    except UploadError as exc:
+        status = _UPLOAD_STATUS.get(exc.kind, 422)
+        message = str(exc) if status == 413 else f"thumbnail_base64 is {exc}"
+        raise HTTPException(status, message) from exc
 
 
 @contextmanager

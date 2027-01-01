@@ -57,6 +57,12 @@ def request():
         _REQUEST.reset(token)
 
 
+def enter_request() -> None:
+    """For code that only ever serves callers' inputs (the web app's script run): the rest of
+    the current context keeps nothing, as inside :func:`request`."""
+    _REQUEST.set(True)
+
+
 def text_key(text: str) -> str:
     return hashlib.sha1(text.encode("utf-8")).hexdigest()
 
