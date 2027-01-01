@@ -24,6 +24,7 @@ def test_old_offsets_are_rewritten_in_utc(tmp_path):
         store.conn.execute("UPDATE video_stats SET fetched_at = '2024-02-03T01:00:00+05:00' "
                            "WHERE views = 3")  # fmt: skip
         store.conn.execute("UPDATE video_stats SET views = 5 WHERE views = 3")
+        store.conn.execute("PRAGMA user_version = 0")  # round 144: as an older version left it
         store.conn.commit()
     with VideoStore(db) as store:
         assert store.load_dataset().iloc[0]["views"] == 7  # was 5: the text sorted later

@@ -313,10 +313,15 @@ def export(
     """Export the collected dataset for analysis in other tools."""
     from .features import add_channel_history, numeric_frame
 
-    df = _load_training_frame(db, all_snapshots=all_snapshots)
+    # channel history needs every snapshot (earlier uploads as they were when each went up),
+    # as in training; with only the latest, it counted views gained long after publishing
+    df = _load_training_frame(db, all_snapshots=all_snapshots or features)
     if features:
         df = add_channel_history(df)
         df = df.join(numeric_frame(df).add_prefix("f_"))
+        if not all_snapshots:  # then the latest snapshot of each video, as asked
+            latest = df.groupby("video_id")["fetched_at"].transform("max")
+            df = df[df["fetched_at"] == latest].drop_duplicates("video_id").reset_index(drop=True)
     if out.suffix == ".parquet":
         try:
             df.to_parquet(out, index=False)

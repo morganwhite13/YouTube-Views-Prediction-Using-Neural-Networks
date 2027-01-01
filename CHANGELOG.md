@@ -945,6 +945,22 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   warns. An export is written beside the model and moved in, so one stopped half way leaves
   the old one whole. onnxruntime uses at most 4 threads per prediction (the CPUs the process
   may use; `YTVIEWS_ONNX_THREADS`), not one per host core for every concurrent request.
+- SQLite store (review): databases use WAL and a 60 s busy timeout, so a read in progress
+  (an export, the app) no longer makes a collection job's commit fail with "database is
+  locked", losing a batch it had paid quota for. Opening an older database while another
+  process holds the lock no longer fails a read: each migration step that writes waits for a
+  later open. Snapshot times written with a space (`2024-01-01 12:00:00+00:00`) are
+  normalised too (they sorted before same-day ISO times, so an older snapshot was taken as the
+  latest), and once every time is normalised `PRAGMA user_version` says so and later opens
+  skip the full-table scan. An unreadable snapshot time no longer makes a video look freshest
+  to `refresh`, and no longer stops `import-legacy`. A video made private and public again
+  keeps its first publish date (the new one put every earlier snapshot before publishing,
+  as months of views at a few hours old). `subscribers_at_publish` finds each channel's rows
+  once (2.4x faster at 3,000 channels, same output; the old scan per channel grew with
+  channels x rows). `export --features` computes channel history from every snapshot, as
+  training does, then keeps the latest of each video. The README data loads identically.
+  Not changed: collapsing same-run duplicate snapshots already stored by older versions
+  (that deletes rows on open) and loading video text once per video instead of per snapshot.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
