@@ -48,7 +48,29 @@ _CLAUSE_TEMPLATES = [
     "{core} (I Didn't Expect This)",
     "{core} - Here's What Happened",
 ]
-_FILLER = re.compile(r"\b(?:episode|ep\.?|part|pt\.?)\s*\d+\b|\(.*?\)|\[.*?\]", re.IGNORECASE)
+# Separators between a title's parts: "A | B", "A - B", "A — B", "A • B", "A / B"
+_SEP = r"|:\-–—•·/"
+# Filler: an episode marker at the start, the end or between separators ("Minecraft - Ep 5 -
+# Finale"), not a sequel inside the title ("Dune Part 2 Review"); and brackets holding known
+# filler ("(Official Video)", "[4K]", "(2024)"), not a qualifier ("Cooking (Vegan) Lasagna").
+_EPISODE = r"(?:episode|ep\.?|part|pt\.?)\s*\d+"
+_FILLER_WORDS = (
+    rf"official(?:\s+(?:music|lyric))?\s+(?:video|audio)|lyrics?(?:\s+video)?|4k|hd|uhd|"
+    rf"full(?:\s+(?:video|movie|episode))?|\d{{4}}|{_EPISODE}|audio|live|remastered|shorts?|"
+    rf"explicit"
+)
+_BRACKETS = re.compile(rf"\s*[(\[]\s*(?:{_FILLER_WORDS})\s*[)\]]", re.IGNORECASE)
+_EPISODES = re.compile(
+    rf"(?:^|(?<=[{_SEP}]))\s*{_EPISODE}\s*(?=[{_SEP}]|$)|\s+{_EPISODE}\s*$", re.IGNORECASE
+)
+
+
+def _strip_filler(title: str) -> str:
+    """The title without filler brackets, then without episode markers (a marker that ended
+    the title before a "(Full)" ends it after)."""
+    return _EPISODES.sub("", _BRACKETS.sub("", title))
+
+
 # A draft that is already a sentence or a question, not a topic.
 _SENTENCE = re.compile(
     r"^(?:i|i'm|i've|we|we're|my|our|you|your|this|these|why|how|what|when|where|who|which|"
@@ -64,7 +86,7 @@ _FIRST_PERSON = re.compile(
 # A draft that already has a format: "X vs Y" or "$1 vs ..." comparisons get no second
 # format; a trailing format word ("iPhone 17 Review") is dropped to find the topic.
 _COMPARISON = re.compile(r"\bvs\.?\b|\$\d", re.IGNORECASE)
-_SEPARATORS = re.compile(r"\s*([|:\-–])(?:\s*[|:\-–])+\s*")  # "A | | B": a removed middle
+_SEPARATORS = re.compile(rf"\s*([{_SEP}])(?:\s*[{_SEP}])+\s*")  # "A | | B": a removed middle
 _FORMAT_SUFFIX = re.compile(
     r"\s+(?:review|tutorial|guide|explained|unboxing|tier list|ranked|reaction)$", re.IGNORECASE
 )
@@ -77,13 +99,26 @@ _SMALL_WORDS = {"a", "an", "and", "as", "at", "but", "by", "for", "in", "of", "o
 
 
 def _core(title: str) -> str:
-    core = _FILLER.sub("", title)
+    core = _strip_filler(title)
     core = _SEPARATORS.sub(r" \1 ", core)  # "A | Episode 5 | B" -> "A | B"
-    core = re.sub(r"[|:\-–]+\s*$", "", core)
+    core = re.sub(rf"[{_SEP}]+\s*$", "", core)
     core = re.sub(r"\s+", " ", core)
-    # a trailing "?" keeps a question a question, and a leading "-" before a number is a sign
-    core = re.sub(r"^(?:[\s!?|:–]|\.{2,}|\.(?=\s)|-(?!\d))+", "", core).rstrip(" !.|-–:")
+    # a trailing "?" keeps a question a question, and a leading "-" before a number is a sign;
+    # a "!" closing a Spanish "¡" stays, as a "?" does
+    strip = " .|-–—•·/:" + ("" if "¡" in core else "!")
+    core = re.sub(r"^(?:[\s!?|:–—•·/]|\.{2,}|\.(?=\s)|-(?!\d))+", "", core).rstrip(strip)
     return core or title.strip()
+
+
+def _latin(text: str) -> bool:
+    """Whether most of ``text``'s letters are Latin: the English templates can wrap it."""
+    import unicodedata
+
+    letters = [c for c in text if c.isalpha()]
+    if not letters:
+        return True
+    latin = sum(unicodedata.name(c, "").startswith("LATIN") for c in letters)
+    return latin >= len(letters) / 2
 
 
 def _title_case(text: str) -> str:
@@ -123,12 +158,20 @@ def rule_based_variants(title: str, language: str | None = None) -> list[str]:
     a title-cased version. The templates are English: a draft in another ``language`` gets
     only the language-neutral variants (without episode numbers, one word emphasised).
     """
-    if not re.search(r"\w", _FILLER.sub("", title)):
+    if not re.search(r"\w", _strip_filler(title)):
         return []  # blank, or only filler ("(Official Video)", "Ep. 5"): no topic to wrap
     tags = _TRAILING_TAGS.search(_core(title))
     tail = tags.group(0) if tags else ""
-    english = not language or language.lower().startswith("en")
+    # no language given: a draft in another script isn't wrapped in English templates
+    english = language.lower().startswith("en") if language else _latin(title)
     core = _core(title)[: len(_core(title)) - len(tail)].rstrip()
+    # hashtags elsewhere ("#minecraft #shorts") go with the trailing ones, not into a template
+    inner = re.findall(r"(?:^|(?<=\s))#\w+", core)
+    if inner:
+        core = re.sub(r"\s+", " ", re.sub(r"(?:^|(?<=\s))#\w+", "", core)).strip()
+        tail = " " + " ".join(inner) + tail
+    if not re.search(r"\w", core):
+        return []  # only hashtags and emoji: no words to rewrite
     core = _title_case(core) if english else core  # title case is an English convention
     if not core.strip():
         return []  # nothing to rewrite (a blank draft)
@@ -146,7 +189,7 @@ def rule_based_variants(title: str, language: str | None = None) -> list[str]:
             templates = [t for t in _TOPIC_TEMPLATES if not t.startswith("I ")]
     elif not _COMPARISON.search(core):
         # "Minecraft - Ep 5 - Finale": the topic is the part before the first separator
-        head = re.split(r"\s+[|:\-–]\s+|:\s+", core, maxsplit=1)[0]
+        head = re.split(rf"\s+[{_SEP}]\s+|:\s+", core, maxsplit=1)[0]
         topic = _FORMAT_SUFFIX.sub("", head) or head
     if topic and not _COMPARISON.search(topic):
         # "X Challenge" + "{core} Challenge" would say it twice
@@ -160,6 +203,17 @@ def rule_based_variants(title: str, language: str | None = None) -> list[str]:
         out.append(core)  # draft without episode numbers / brackets, or title-cased
     out = [t.strip() + tail for t in out]
     return [t for t in dict.fromkeys(out) if t and len(t) <= 100 and t != title.strip()]
+
+
+MIN_ANTHROPIC = (2, 25)  # the [llm] extra's pin
+
+
+def _sdk_too_old(module) -> bool:
+    try:
+        version = tuple(int(p) for p in str(module.__version__).split(".")[:2])
+    except (AttributeError, ValueError):
+        return False
+    return version < MIN_ANTHROPIC
 
 
 def claude_variants(
@@ -217,7 +271,13 @@ def claude_variants(
     except TypeError as exc:  # how the SDK reports missing credentials; anything else is a bug
         # "Could not resolve authentication method..." (SDK 0.x-2.x); "credentials" covers
         # rewordings that name the credential providers instead
-        if not any(w in str(exc).lower() for w in ("authentication", "credential")):
+        message = str(exc).lower()
+        if "unexpected keyword argument" in message and _sdk_too_old(anthropic):
+            # an SDK older than the [llm] extra's pin; with a recent one it is a bug: raised
+            log.warning("The installed anthropic package is too old for title suggestions "
+                        "(pip install -U 'ytviews[llm]'): %s", exc)  # fmt: skip
+            return []
+        if not any(w in message for w in ("authentication", "credential")):
             raise
         log.warning("No Claude API key found (set ANTHROPIC_API_KEY): %s", exc)
         return []
@@ -233,6 +293,18 @@ def claude_variants(
     return [t.strip() for t in titles if isinstance(t, str) and t.strip()][:n]
 
 
+MAX_TITLE = 100  # YouTube's limit, in characters
+
+
+def _same_title(title: str) -> str:
+    """What makes two titles the same to a viewer: Unicode form, spacing and a trailing "!",
+    "." or "…" aside (letter case is visible, so it counts)."""
+    import unicodedata
+
+    t = " ".join(unicodedata.normalize("NFC", title).split())
+    return t.rstrip(" !.…") or t
+
+
 def suggest_titles(
     predictor: Predictor,
     video: VideoInput,
@@ -242,18 +314,35 @@ def suggest_titles(
     extra: list[str] | None = None,
     client=None,
 ) -> pd.DataFrame:
-    """Rank the draft, rule-based variants, optional Claude variants and ``extra`` titles."""
+    """Rank the draft, rule-based variants, optional Claude variants and ``extra`` titles.
+
+    Each title is ranked once (a copy differing only in spacing, Unicode form or a trailing
+    "!" or "." is the same title), and titles YouTube would refuse (over 100 characters, or
+    with "<" or ">") are left out, except the draft itself, which is always scored.
+    """
     sources: dict[str, str] = {video.title: "yours"}
+    seen = {_same_title(video.title)}
+
+    def add(t: str, source: str) -> None:
+        t = t.strip() if isinstance(t, str) else ""
+        if not t or _same_title(t) in seen:
+            return
+        if len(t) > MAX_TITLE or "<" in t or ">" in t:
+            log.warning("Skipping a title YouTube would not accept: %r", t[:120])
+            return
+        seen.add(_same_title(t))
+        sources[t] = source
+
     for t in extra or []:
-        sources.setdefault(t, "yours")
+        add(t, "yours")
     for t in rule_based_variants(video.title, video.language):
-        sources.setdefault(t, "rewrite")
+        add(t, "rewrite")
     if use_llm:
         for t in claude_variants(
             video.title, description=video.description, category_id=video.category_id,
             n=n_llm, client=client, language=video.language,
         ):  # fmt: skip
-            sources.setdefault(t, "claude")
+            add(t, "claude")
     ranked = predictor.compare_titles(replace(video), list(sources))
     ranked.insert(1, "source", ranked["title"].map(sources))
     return ranked

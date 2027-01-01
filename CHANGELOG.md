@@ -838,6 +838,15 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   later day, as the docstring promised (every day was scored with the same gap).
 - `plan`: a draft dated weeks ahead has its publish time chosen in its own week, not moved to
   the coming one under the gap of the original date.
+- Title suggestions: Claude's and your own extra titles are held to YouTube's limits (100
+  characters, no "<" or ">"), as the rewrites were; near-copies (spacing, Unicode form, a
+  trailing "!" or ".") are ranked once, so a cosmetic change is never "the best title".
+  Rewrites: a draft in another script gets no English templates when no language is given;
+  "—", "•", "·" and " / " separate parts like "|" and "-"; hashtags are kept as tags, not used
+  as the topic; a Spanish "¡...!" keeps its closing "!"; only episode markers between parts or
+  at the end, and brackets holding known filler ("(Official Video)", "[4K]"), are removed, so
+  "Dune Part 2" and "(Vegan)" stay. An anthropic package older than the `[llm]` pin logs how
+  to upgrade and falls back to the rewrites instead of failing `plan --llm` and `/plan`.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
