@@ -972,6 +972,16 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   data). The README data has no twins, and its features are identical. Not changed: an
   earlier upload with no snapshot from before the video still counts at its earliest one
   (with one snapshot per video, the alternative leaves almost no history).
+- Network training (review): `NeuralRegressor.fit(augmented=...)` needs groups tying each
+  copy to its original (without them a copy could train while its original validated,
+  narrowing the intervals; both callers already pass them), and a validation split with no
+  real rows is a clear error, not "never reached a finite validation loss". Fewer than two
+  videos (or channels, on a channel split) is a clear error instead of sklearn's "train set
+  will be empty", which `tune` logged as a diverged trial. A constant float32 target is no
+  longer scaled by its rounding noise (a std of 1.9e-6 made the standardised target noise at
+  +-1 and the launch term ~1e6 larger). A loaded regressor keeps its age stats (a refit
+  rebuilt the launch term from nothing) and its own copy of the model settings. Training on
+  ordinary data is unchanged, so the README figures stand.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

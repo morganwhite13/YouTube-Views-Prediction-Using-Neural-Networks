@@ -17,6 +17,9 @@ from .features import NUMERIC_FEATURES
 from .intervals import check_quantiles, widen
 from .model import ViewsNet, pinball_loss
 
+# a target whose std is below this share of its mean (or of 1) is constant, not scaled by it
+MIN_TARGET_STD = 1e-4
+
 
 @dataclass
 class TrainConfig:
@@ -107,7 +110,17 @@ class NeuralRegressor:
         cfg = self.config
         y = np.asarray(y, dtype=np.float32)
         real = np.ones(len(y), bool) if augmented is None else ~np.asarray(augmented, bool)
-        self.y_mean, self.y_std = float(y[real].mean()), float(y[real].std() or 1.0)
+        if augmented is not None and groups is None:
+            # each row its own group: a copy could train while its original validates, so
+            # early stopping and the intervals would be judged on inputs already seen
+            raise ValueError("fit(augmented=...) needs groups that tie each copy to its original")
+        if not real.any():
+            raise ValueError("no real (non-augmented) rows to fit on")
+        self.y_mean, self.y_std = float(y[real].mean()), float(y[real].std())
+        # a constant target's float32 std is rounding noise (about 1e-6), not a scale: the
+        # standardised target would be noise at +-1 and the launch term scaled by ~1e6
+        if not self.y_std > MIN_TARGET_STD * max(1.0, abs(self.y_mean)):
+            self.y_std = 1.0
         y_std = (y - self.y_mean) / self.y_std
         if cfg.launch_curve and cfg.growth_head and self.age_stats is not None:
             self.model_kwargs["launch"] = {
@@ -116,6 +129,11 @@ class NeuralRegressor:
                 "y_std": self.y_std,
             }
         groups = np.arange(len(y)) if groups is None else np.asarray(groups)
+        if len(np.unique(groups[real])) < 2:
+            raise ValueError(
+                "training needs at least 2 videos (or channels, with a channel split): one "
+                "to learn from and one to stop and calibrate on"
+            )
         weight = np.where(real, 1.0, cfg.augmented_weight).astype(np.float32)
 
         self.members, self.history = [], []
@@ -125,6 +143,9 @@ class NeuralRegressor:
             splitter = GroupShuffleSplit(n_splits=1, test_size=cfg.val_fraction, random_state=seed)
             tr, va = next(splitter.split(y, groups=groups))
             va = va[real[va]]
+            if not len(va):  # every held-out row a copy: nothing real to stop or calibrate on
+                raise ValueError("the validation split holds no real rows; pass groups that "
+                                 "tie each augmented copy to its original")  # fmt: skip
             member, info = self._fit_member(inputs, y_std, weight, tr, va, seed)
             self.members.append(member)
             self.history.append(info)
@@ -222,17 +243,20 @@ class NeuralRegressor:
             "y_std": self.y_std,
             "interval_offset": self.interval_offset,
             "history": self.history,
+            "age_stats": None if self.age_stats is None else list(self.age_stats),
         }
 
     @classmethod
     def from_state(cls, state: dict[str, Any]) -> NeuralRegressor:
         cfg = dict(state["config"])
         cfg["quantiles"] = tuple(cfg["quantiles"])
-        kw = state["model_kwargs"]
+        kw = copy.deepcopy(state["model_kwargs"])  # a refit writes to it, not the caller's
         # Models saved before these options existed used the original architecture.
         cfg.setdefault("numeric_embedding", kw.get("numeric_embedding", "linear"))
         cfg.setdefault("growth_head", kw.get("age_index") is not None)
-        obj = cls(TrainConfig(**cfg), kw["n_numeric"], kw["embed_dims"], kw["n_categories"])
+        age = state.get("age_stats")  # a refit rebuilds the launch term from it
+        obj = cls(TrainConfig(**cfg), kw["n_numeric"], kw["embed_dims"], kw["n_categories"],
+                  None if age is None else tuple(age))  # fmt: skip
         obj.model_kwargs = kw
         for sd in state["members"]:
             m = ViewsNet(**kw)
