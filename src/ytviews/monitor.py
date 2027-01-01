@@ -24,6 +24,10 @@ DEGRADED_RATIO = 1.25  # live MAE this much above the training-time test MAE -> 
 # or channel by channel (4.7% / 5.0%), under 1% from 60 videos. No other test is needed.
 # That treats the training-time error as exact: it needs as many held-out videos, too.
 MIN_VIDEOS = 30
+# Videos whose prediction isn't a number are left out of the live error (one made it NaN, an
+# alarm nothing could clear); more than this share of them is itself "degraded".
+MAX_UNSCORED = 0.1
+SMALL_REFERENCE = "the training-time error is from too few videos"
 
 
 @dataclass
@@ -36,10 +40,14 @@ class MonitorResult:
     in_sample: bool = False  # some scored videos were in the model's training data
     split: str = "time"  # how the reference was measured
     new_channel_videos: int = 0  # not scored: from channels the model's data didn't have
+    unscored: int = 0  # new videos whose prediction wasn't a number (not in ``live``)
 
     @property
     def verdict(self) -> str:
         if not self.live:
+            if self.unscored:
+                return (f"degraded: none of the {self.unscored} new videos could be scored "
+                        "(predictions not finite); retrain")  # fmt: skip
             return "no new videos yet"
         if not self.reference:
             return "no training-time reference to compare with"
@@ -49,9 +57,12 @@ class MonitorResult:
                     "predictions weren't); retrain")  # fmt: skip
         ref_n = self.reference.get("n_videos")
         if ref_n is not None and ref_n < MIN_VIDEOS:
-            return f"the training-time error is from too few videos ({ref_n}) to judge by"
+            return f"{SMALL_REFERENCE} ({ref_n}) to judge by"
         if self.in_sample:
             return "not a fair test: the model was trained on some of these videos"
+        if self.unscored and self.unscored > MAX_UNSCORED * (self.n_videos + self.unscored):
+            return (f"degraded: {self.unscored} of {self.n_videos + self.unscored} new videos "
+                    "could not be scored (predictions not finite); retrain")  # fmt: skip
         if self.n_videos < MIN_VIDEOS:
             return f"too few new videos ({self.n_videos}) to judge; keep collecting"
         if not np.isfinite(live):  # NaN > 1.25 is False: not "healthy"
@@ -81,7 +92,12 @@ def monitor(
         since = since.tz_localize("UTC")
     df = add_channel_history(df)  # history may use any earlier video, old or new
     latest = df.sort_values("fetched_at").drop_duplicates("video_id", keep="last")
-    new = latest[latest["published_at"] > since].reset_index(drop=True)
+    new = latest[latest["published_at"] > since]
+    if since >= _utc(created or since):  # a premiere fetched before training, published
+        # after: it was trained on (an earlier since keeps such videos, flagged in_sample)
+        first_seen = df.groupby("video_id")["fetched_at"].min()
+        new = new[new["video_id"].map(first_seen) > since]
+    new = new.reset_index(drop=True)
     split = predictor.meta.get("split", "time")
     # channels first collected after training are a new population, not drift: a time split's
     # reference is mostly channels the model had (unknown training time: all count as known)
@@ -103,6 +119,15 @@ def monitor(
         )  # fmt: skip
     q = np.log1p(predictor.predict_frame(new))
     mid = predictor.regressor.quantiles.index(0.5)
+    ok = np.isfinite(q).all(axis=1)
+    unscored = int((~ok).sum())
+    if unscored:
+        new, q = new[ok].reset_index(drop=True), q[ok]
+    if new.empty:
+        return MonitorResult(
+            since, 0, None, reference, pd.DataFrame(columns=["week", "n", "mae_log"]),
+            split=split, new_channel_videos=new_channel_videos, unscored=unscored,
+        )  # fmt: skip
     y = log_views(new["views"].to_numpy())
     live = regression_metrics(y, q[:, mid], (q[:, 0], q[:, -1]))
     err = pd.DataFrame(
@@ -125,7 +150,7 @@ def monitor(
     else:
         in_sample = True
     return MonitorResult(since, len(new), live, reference, weekly, in_sample, split,
-                         new_channel_videos)  # fmt: skip
+                         new_channel_videos, unscored)  # fmt: skip
 
 
 def _utc(t) -> pd.Timestamp:
@@ -141,6 +166,7 @@ def summary_dict(result: MonitorResult) -> dict[str, Any]:
             "since": str(result.since),
             "new_videos": result.n_videos,
             "new_channel_videos": result.new_channel_videos,
+            "unscored_videos": result.unscored,
             "live": result.live,
             "training_time": result.reference,
             "verdict": result.verdict,

@@ -2059,17 +2059,24 @@ def update(
             watch = monitor(existing, df_all)
             verdict = watch.verdict
             typer.echo(f"monitor: {verdict}")
+            from .monitor import SMALL_REFERENCE
+
+            if existing.meta.get("split", "time") != "time":
+                typer.secho(f"Note: the model was trained with a {existing.meta['split']} split, "
+                            "so the monitor can't say it degraded and --retrain auto never "
+                            "retrains it; use --retrain always", fg="yellow")  # fmt: skip
+            # a reference from too few test videos never clears by waiting: a retrain on
+            # today's larger data measures it again
+            alarm = verdict.startswith("degraded") or (
+                verdict.startswith(SMALL_REFERENCE) and watch.n_videos >= MIN_VIDEOS
+            )
             declined = existing.meta.get("retrain_declined") or {}
-            if (
-                verdict.startswith("degraded")
-                and declined
-                and watch.n_videos < declined.get("new_videos", 0) + MIN_VIDEOS
-            ):
+            if alarm and declined and watch.n_videos < declined.get("new_videos", 0) + MIN_VIDEOS:
                 # the last retrain for this alarm did worse and was dropped: the same videos
                 # would only repeat it
                 typer.echo(f"a retrain for this was tried and kept the current model; waiting "
                            f"for {MIN_VIDEOS} more new videos")  # fmt: skip
-            elif verdict.startswith("degraded"):
+            elif alarm:
                 reason = reason or verdict
         else:
             typer.echo(f"monitor skipped: the model predicts {existing.target}")
@@ -2136,7 +2143,8 @@ def update(
                 typer.echo(f"saved to {model} ({meta['elapsed_s']}s)")
             else:
                 shutil.rmtree(target_dir)
-                if watch is not None:  # remembered, so the next update doesn't redo it
+                if watch is not None and reason == watch.verdict:  # the monitor's alarm:
+                    # remembered, so the next update doesn't redo it (not a forced retrain's)
                     _note_declined(model, watch.n_videos)
                 why = (
                     "the retrained one did worse" if check.b_finite and np.isfinite(check.mae_b)

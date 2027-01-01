@@ -874,6 +874,15 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   down, which could move the publish hour and the pace); hours are capped at 100 years, and
   a forecast that fails shows an error instead of a traceback. The explanation says "average
   inputs" and shows inputs left blank as "not given", as the CLI does.
+- Drift monitor: new videos whose prediction isn't a number are left out of the live error
+  and counted (one of them made it NaN, a "degraded" alarm that no retrain could clear);
+  more than 10% of them is still an alarm. A premiere first fetched before training and
+  published after it is no longer scored as a video the model couldn't have seen. In
+  `update`, a reference measured on too few test videos leads to a retrain once 30 new
+  videos exist (it could never clear by waiting, so such a model was never retrained); a
+  model trained with a random or channel split gets a note that `--retrain auto` never
+  retrains it; and a declined `--retrain always` no longer records a decline that silenced
+  the next real alarm for 30 videos.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
