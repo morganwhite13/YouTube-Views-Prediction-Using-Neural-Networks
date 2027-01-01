@@ -474,11 +474,15 @@ class Predictor:
         start: datetime | None = None,
         days: int = 7,
     ) -> pd.DataFrame:
-        """Predicted views for every hour of the ``days`` local days after ``start``'s.
+        """Predicted views for every hour of the ``days`` x 24 local hours after ``start``
+        (from the next whole hour: the rest of today counts).
 
-        Days are counted on the local calendar, so a daylight-saving change inside the range
-        never skips or repeats a day. The gap since the channel's last upload is held at its
-        value for the first slot, so slots differ only in their hour and day.
+        Hours are counted on the local wall clock, so a daylight-saving change inside the
+        range never skips or repeats a weekday and hour. The gap since the channel's last
+        upload is held at its value for the first slot, so slots differ only in their hour
+        and day: ``median`` ranks the slots, and for a channel with recent uploads it is not
+        quite what ``predict`` gives for that time (re-score a chosen slot with
+        ``with_fixed_gap(t)`` for that).
         """
         from zoneinfo import ZoneInfo
 
@@ -489,14 +493,16 @@ class Predictor:
             start = start if start.tzinfo else start.replace(tzinfo=tz)
             video = video if video.as_of is not None else replace(video, as_of=start)
         start = (start or datetime.now(tz)).astimezone(tz)
-        day0 = start.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
-        # Wall-clock hours of the next 7 local days. An hour skipped by a daylight-saving jump
-        # doesn't exist and is left out (it would otherwise come back as the next hour, twice);
-        # a repeated hour is evaluated once, at its first occurrence.
-        midnight = day0.replace(tzinfo=None)
+        # the next whole hour, today included (it used to skip to midnight); strictly after
+        # start's hour, so a clock a few seconds either side of the hour gives the same grid
+        hour0 = start.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+        # Wall-clock hours from there. An hour skipped by a daylight-saving jump doesn't exist
+        # and is left out (it would otherwise come back as the next hour, twice); a repeated
+        # hour is evaluated once, at its first occurrence.
+        first = hour0.astimezone(tz).replace(tzinfo=None)
         slots = []
         for k in range(days * 24):
-            wall = midnight + timedelta(days=k // 24, hours=k % 24)
+            wall = first + timedelta(hours=k)
             local = wall.replace(tzinfo=tz)
             if local.astimezone(timezone.utc).astimezone(tz).replace(tzinfo=None) == wall:
                 slots.append(local)

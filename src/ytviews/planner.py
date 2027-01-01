@@ -16,7 +16,7 @@ import base64
 import html
 import json
 from dataclasses import asdict, dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from itertools import combinations
 from pathlib import Path
 from typing import Any
@@ -144,9 +144,10 @@ def make_plan(
     # then changes only the hour and day, and the uplift credits it to "publish time"
     # one "now" for every prediction below: an undated draft's versions would otherwise each
     # be scored at their own moment, and a minute or hour boundary would rank them by timing
-    if video.published_at is not None and video.published_at.tzinfo is None:
-        from zoneinfo import ZoneInfo  # a naive time is local, as publish_times reads it
+    from zoneinfo import ZoneInfo
 
+    if video.published_at is not None and video.published_at.tzinfo is None:
+        # a naive time is local, as publish_times reads it
         video = replace(video, published_at=video.published_at.replace(
             tzinfo=ZoneInfo(timezone_name)))  # fmt: skip
     given_as_of = video.as_of
@@ -172,8 +173,13 @@ def make_plan(
 
     # the slots start from the pinned now (a given as_of may be an old snapshot's: then from
     # the real clock, as before), so the grid's first day and the predictions agree
-    slots = predictor.publish_times(improved, timezone_name,
-                                    start=raw.as_of if given_as_of is None else None)  # fmt: skip
+    start = raw.as_of if given_as_of is None else None
+    if video.published_at is not None and video.published_at > raw._now():
+        # a draft dated ahead: its week, not the coming one (scored with that date's gap)
+        day = video.published_at.astimezone(ZoneInfo(timezone_name)).replace(
+            hour=0, minute=0, second=0, microsecond=0)  # fmt: skip
+        start = day - timedelta(hours=1)  # the grid starts after start's hour: at midnight
+    slots = predictor.publish_times(improved, timezone_name, start=start)
     best_slot = slots.loc[slots["median"].idxmax()]
     options["published_at"] = best_slot["published_at"].to_pydatetime()
 
@@ -387,10 +393,11 @@ def schedule(
         grids.append(grid[grid["day"] < n_days])
     best = [g.loc[g.groupby("day")["median"].idxmax()].set_index("day") for g in grids]
     # the grids hold the gap at their first slot; a video put on day 6 waits 6 more days
+    # (a gap given outright is the gap as of start: it grows the same way)
     for i, b in enumerate(best):
         v = videos[i] if videos[i].as_of is not None else replace(videos[i], as_of=start)
-        b["median"] = [p.median for p in predictor.predict(
-            [replace(v.with_fixed_gap(t), published_at=t) for t in b["published_at"]])]  # fmt: skip
+        versions = [replace(_gap_at(v, t, start), published_at=t) for t in b["published_at"]]
+        b["median"] = [p.median for p in predictor.predict(versions)]
     # most total views (as calendar): a sum of log-views would trade a big video's views
     # for a small one's
     value = np.array([b["median"].reindex(range(n_days)).fillna(-np.inf).to_numpy()
@@ -410,6 +417,15 @@ def schedule(
             "vs_own_best": float(slot["median"] / own_best),
         })  # fmt: skip
     return pd.DataFrame(out).sort_values("published_at").reset_index(drop=True)
+
+
+def _gap_at(video: VideoInput, t: datetime, start: datetime) -> VideoInput:
+    """``video`` with its gap since the last upload as it will be when published at ``t``."""
+    if video.days_since_last_upload is None:
+        return video.with_fixed_gap(t)
+    start = start if start.tzinfo else start.replace(tzinfo=timezone.utc)
+    waited = max((t - start).total_seconds() / 86400.0, 0.0)
+    return replace(video, days_since_last_upload=float(video.days_since_last_upload) + waited)
 
 
 MAX_CALENDAR_VIDEOS = 8  # the exact search below grows as 2^n

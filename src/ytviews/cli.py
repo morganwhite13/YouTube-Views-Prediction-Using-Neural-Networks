@@ -804,14 +804,28 @@ def when(
         title, subscribers=subscribers, category=category, duration=duration, days=days,
         recent_views=recent_views,
     )  # fmt: skip
+    from dataclasses import replace
+
+    video = replace(video, as_of=video._now())  # one clock for the grid and the re-scoring
     grid = p.publish_times(video, timezone)
     best = grid.sort_values("median", ascending=False).head(top)
-    worst = grid["median"].min()
+    # ranked with the gap held fixed; shown as predict gives them, each with its own gap
+    preds = p.predict([replace(video.with_fixed_gap(t), published_at=t)
+                       for t in best["published_at"]])  # fmt: skip
     typer.echo(f"Best times to publish ({timezone}), predicted views after {days:g} days:")
-    for r in best.itertuples():
-        typer.echo(f"  {r.weekday:<9} {r.hour:02d}:00  {_fmt(r.median):>7}")
-    spread = grid["median"].max() / worst
-    typer.echo(f"Best vs worst slot: {spread:.2f}x. Small differences are within the noise.")
+    for r, pred in zip(best.itertuples(), preds, strict=True):
+        typer.echo(f"  {r.published_at:%a %d %b} {r.hour:02d}:00  {_fmt(pred.median):>7}")
+    spread = grid["median"].max() / grid["median"].min()
+    top_pred = preds[0]
+    band = (top_pred.high + 1) / (top_pred.low + 1)  # the model's p10-p90 for one video
+    typer.echo(f"Best vs worst slot: {spread:.2f}x.")
+    if spread < 1.05:
+        typer.echo("Publish time barely matters for this video: every hour is within 5%.")
+    elif spread < band**0.5:
+        typer.echo(
+            f"That is well inside the model's range for one video ({band:.1f}x from p10 to "
+            "p90): treat slots close to the best as ties."
+        )
 
 
 @app.command("compare-thumbnails")

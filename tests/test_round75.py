@@ -59,9 +59,11 @@ def test_a_naive_start_is_local_time_in_the_grid_zone(trained, monkeypatch):
     monkeypatch.setenv("TZ", "UTC")  # the server's zone: what a naive time used to be read in
     time.tzset()
     p = Predictor.load(trained[0])
-    # 1am on Jan 5 in Los Angeles: the grid starts the next local day, Jan 6 (read as 1am UTC,
-    # it was 5pm on Jan 4 there, and the grid started a day early)
+    # 1am on Jan 5 in Los Angeles: the grid starts at the next local hour, 2am on Jan 5 (read
+    # as 1am UTC, it was 5pm on Jan 4 there). Since round 131 the grid starts at the next
+    # hour, not the next midnight.
     grid = p.publish_times(VideoInput(title="x"), "America/Los_Angeles",
                            start=datetime(2027, 1, 5, 1, 0), days=1)  # fmt: skip
-    assert {t.date().isoformat() for t in grid["published_at"]} == {"2027-01-06"}
+    first = grid["published_at"].min()
+    assert (first.date().isoformat(), first.hour) == ("2027-01-05", 2)
     assert np.isfinite(grid["median"]).all()

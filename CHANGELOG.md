@@ -829,6 +829,15 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   term is held to the early ages the fit saw (a 60-day-old video's lead could come out
   doubled), the range always contains the median, and views older than the video
   (`published_at` plus their age in the future) are refused.
+- Publish times: the grid starts at the next whole hour, so the rest of today is a candidate
+  (it started at the next midnight, and a "Monday 14:00" shown on a Monday meant next week).
+  `ytviews when` prints each slot's date and its prediction as published (the ranking holds
+  the gap since the last upload fixed, so its numbers weren't quite `predict`'s), and says
+  when every hour is within 5% or the spread is well inside the model's range for one video.
+- `schedule`: a `days_since_last_upload` given in the CSV now grows with the wait for each
+  later day, as the docstring promised (every day was scored with the same gap).
+- `plan`: a draft dated weeks ahead has its publish time chosen in its own week, not moved to
+  the coming one under the gap of the original date.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
