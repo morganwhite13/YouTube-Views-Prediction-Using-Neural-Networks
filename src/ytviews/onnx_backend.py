@@ -16,6 +16,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shutil
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -29,10 +32,50 @@ ONNX_META_FILE = "network.json"
 MIN_TORCH = (2, 5)  # torch.onnx.export(dynamo=True, dynamic_shapes=...)
 
 
+ONNX_DATA_FILE = ONNX_FILE + ".data"
+EXPORT_FILES = (ONNX_DATA_FILE, ONNX_FILE, ONNX_META_FILE)  # in the order they're put in place
+# predictions that differ more than this (relative) from PyTorch's: the export is refused
+MAX_EXPORT_DIFF = 1e-3
+
+
 def network_digest(model_dir: str | Path) -> str:
     """sha1 of the model.pt an export was made from: an export copied over with a retrained
     model's other files, but not deleted, must not load with them."""
-    return hashlib.sha1((Path(model_dir) / "model.pt").read_bytes()).hexdigest()
+    return _sha1(Path(model_dir) / "model.pt")
+
+
+def _sha1(path: Path) -> str:
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _graph_digests(folder: Path) -> dict[str, str]:
+    """sha1 of the graph and its weights: a graph from another model beside this network.json
+    (copied over, or half written) must not load with its scaling."""
+    return {name: _sha1(folder / name) for name in (ONNX_FILE, ONNX_DATA_FILE)
+            if (folder / name).exists()}  # fmt: skip
+
+
+def remove_export(model_dir: str | Path) -> None:
+    for name in EXPORT_FILES:
+        (Path(model_dir) / name).unlink(missing_ok=True)
+
+
+def session_threads() -> int:
+    """onnxruntime's threads per run: YTVIEWS_ONNX_THREADS, else the CPUs this process may use
+    (not the host's: in a container with a CPU quota those are far more), at most 4. The API
+    runs many requests at once, each with its own run."""
+    raw = os.environ.get("YTVIEWS_ONNX_THREADS", "")
+    if raw.strip().isdigit() and int(raw) > 0:
+        return int(raw)
+    try:
+        cpus = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        cpus = os.cpu_count() or 1
+    return max(1, min(4, cpus))
 
 
 def _torch_version(version: str) -> tuple[int, int]:
@@ -71,7 +114,12 @@ def export_onnx(model_dir: str | Path, opset: int = 18) -> Path:
         torch.tensor(example[k], dtype=torch.long if k == "category" else torch.float32)
         for k in keys
     )
-    out = model_dir / ONNX_FILE
+    # Written next to the model, then moved in (the json last): an export stopped half way
+    # leaves the old one whole, instead of a truncated graph beside a json that still matches.
+    staging = model_dir / ".onnx-export"
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir()
+    out = staging / ONNX_FILE
     with torch.no_grad():
         batch = torch.export.Dim("batch", min=1)
         torch.onnx.export(
@@ -80,7 +128,7 @@ def export_onnx(model_dir: str | Path, opset: int = 18) -> Path:
             opset_version=opset, dynamo=True,
             verbose=False,
         )  # fmt: skip
-    (model_dir / ONNX_META_FILE).write_text(
+    (staging / ONNX_META_FILE).write_text(
         json.dumps(
             {
                 "inputs": keys,
@@ -89,12 +137,19 @@ def export_onnx(model_dir: str | Path, opset: int = 18) -> Path:
                 "y_std": float(nn_reg.y_std),
                 "interval_offset": float(nn_reg.interval_offset),
                 "model_sha1": network_digest(model_dir),
+                "graph_sha1": _graph_digests(staging),
             },
             indent=2,
         ),
         encoding="utf-8",
     )
-    return out
+    if not (staging / ONNX_DATA_FILE).exists():  # small graphs keep their weights inside
+        (model_dir / ONNX_DATA_FILE).unlink(missing_ok=True)
+    for name in EXPORT_FILES:
+        if (staging / name).exists():
+            os.replace(staging / name, model_dir / name)
+    shutil.rmtree(staging, ignore_errors=True)
+    return model_dir / ONNX_FILE
 
 
 class OnnxNetwork:
@@ -125,18 +180,28 @@ class OnnxNetwork:
             import onnxruntime as ort
         except ImportError as exc:  # pragma: no cover - depends on the install
             raise ImportError("the ONNX backend needs `pip install onnxruntime`") from exc
+        meta = json.loads((model_dir / ONNX_META_FILE).read_text(encoding="utf-8"))
+        stale = FileNotFoundError(
+            f"The ONNX export in {model_dir} is from an earlier version of this model; run "
+            f"`ytviews export-onnx {model_dir}` again."
+        )
+        if meta.get("model_sha1") and meta["model_sha1"] != network_digest(model_dir):
+            raise stale
+        graph = meta.get("graph_sha1")
+        if graph is not None and graph != _graph_digests(model_dir):
+            raise stale  # another model's graph beside this json, or one half written
+        if not meta.get("model_sha1") or graph is None:
+            warnings.warn(f"The ONNX export in {model_dir} predates its checks, so it can't be "
+                          f"verified; run `ytviews export-onnx {model_dir}` again.",
+                          stacklevel=2)  # fmt: skip
         options = ort.SessionOptions()
         options.log_severity_level = 3
+        options.intra_op_num_threads = session_threads()
+        options.inter_op_num_threads = 1
+        options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
         session = ort.InferenceSession(
             str(model_dir / ONNX_FILE), options, providers=["CPUExecutionProvider"]
         )
-        meta = json.loads((model_dir / ONNX_META_FILE).read_text(encoding="utf-8"))
-        # exports made before the stamp can't be checked
-        if meta.get("model_sha1") and meta["model_sha1"] != network_digest(model_dir):
-            raise FileNotFoundError(
-                f"The ONNX export in {model_dir} is from an earlier version of this model; run "
-                f"`ytviews export-onnx {model_dir}` again."
-            )
         return cls(session, meta)
 
     def predict_quantiles(self, inputs: dict[str, np.ndarray], calibrated: bool = True):

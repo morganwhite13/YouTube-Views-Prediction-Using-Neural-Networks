@@ -314,6 +314,26 @@ class Prediction:
         return asdict(self)
 
 
+def _check_onnx_encoders(features) -> None:
+    """Without PyTorch, a model whose encoders are PyTorch models (sentence-transformers,
+    CLIP) loads and then fails on every prediction: refuse it at load instead."""
+    import importlib.util
+
+    if importlib.util.find_spec("sentence_transformers") is not None:
+        return
+    needs = [f"{what} encoder {kind!r}" for what, kind, ok in (
+        ("text", str(getattr(features, "encoder_kind", "tfidf")), ("tfidf",)),
+        ("thumbnail", str(getattr(features, "image_kind", "none")).removesuffix("+ocr"),
+         ("stats", "stats+faces", "none")),
+    ) if kind not in ok]  # fmt: skip
+    if needs:
+        raise ImportError(
+            f"the model's {' and '.join(needs)} needs PyTorch and sentence-transformers, which "
+            "aren't installed; install them, or train with --text-encoder tfidf "
+            "--image-encoder stats to serve without them"
+        )
+
+
 class Predictor:
     def __init__(
         self,
@@ -398,6 +418,7 @@ class Predictor:
         if backend == "onnx":
             from .onnx_backend import OnnxNetwork
 
+            _check_onnx_encoders(features)
             reg = OnnxNetwork.load(path)
         else:
             import torch

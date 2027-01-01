@@ -255,7 +255,10 @@ as `network.onnx`; with `YTVIEWS_BACKEND=onnx` (or no PyTorch installed) predict
 Runtime instead, matching PyTorch to about 1e-6 and roughly 10x faster for single predictions on
 CPU. `Dockerfile.serve` builds an API image without PyTorch. The offline encoders are needed for
 that (`ytviews train --encoder tfidf --image-encoder stats`), since sentence-transformers and CLIP are
-PyTorch models themselves.
+PyTorch models themselves; without PyTorch, a model that uses them is refused when it loads.
+`export-onnx` checks the export against PyTorch and removes it if they differ by more than 1e-3.
+Each prediction uses at most 4 threads (the CPUs the process may use; set `YTVIEWS_ONNX_THREADS`
+to change it), since the API runs several requests at once.
 An export is tied to the network it was made from: copying a retrained model over without its
 new export makes the ONNX backend refuse the old one, and `ytviews update` exports again when
 the model it replaces had one. A model folder is loaded with pickle (`joblib`), which can run

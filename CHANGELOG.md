@@ -934,6 +934,17 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   non-ASCII characters matches. The shared sentence-transformer models (text and CLIP) are
   used by one thread at a time (their tokenizers raise "Already borrowed" otherwise).
   `ytviews serve` warns when it listens beyond localhost with no API key.
+- ONNX backend (review): `ytviews update` judges the current model with PyTorch whatever
+  `YTVIEWS_BACKEND` says; on ONNX a model with no export, or a stale one, read as "no model",
+  so every run retrained and replaced it without the keep-better gate. Without PyTorch, a
+  model whose encoders need it (sentence-transformers, CLIP) is refused when it loads instead
+  of failing every prediction. `export-onnx` removes an export whose predictions differ from
+  PyTorch's by more than 1e-3 (it printed the difference and succeeded), and checks a single
+  row and a very young video too. `network.json` records the sha1 of the graph and its
+  weights, so another model's graph beside it is refused, and an export without the stamps
+  warns. An export is written beside the model and moved in, so one stopped half way leaves
+  the old one whole. onnxruntime uses at most 4 threads per prediction (the CPUs the process
+  may use; `YTVIEWS_ONNX_THREADS`), not one per host core for every concurrent request.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

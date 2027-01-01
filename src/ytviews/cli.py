@@ -1833,6 +1833,17 @@ def serve(
     uvicorn.run(create_app(model), host=host, port=port)
 
 
+def _with_network(p, network):
+    """``p``'s regressor with its network swapped for ``network`` (the blend kept)."""
+    import copy
+
+    reg = copy.copy(p.regressor)
+    if hasattr(reg, "nn"):
+        reg.nn = network
+        return reg
+    return network
+
+
 @app.command("export-onnx")
 def export_onnx_cmd(model: ModelOpt = settings.default_model_path) -> None:
     """Export the network to ONNX, to serve without PyTorch (YTVIEWS_BACKEND=onnx)."""
@@ -1845,12 +1856,31 @@ def export_onnx_cmd(model: ModelOpt = settings.default_model_path) -> None:
         raise typer.BadParameter(
             f"{exc}. Install the exporter: pip install 'ytviews[onnx-export]'"
         ) from exc
-    torch_p, onnx_p = Predictor.load(model, backend="torch"), Predictor.load(model, backend="onnx")
+    from .onnx_backend import MAX_EXPORT_DIFF, remove_export
+
+    torch_p = Predictor.load(model, backend="torch")
+    try:
+        onnx_p = Predictor.load(model, backend="onnx")
+    except ImportError:  # its encoders need PyTorch: compare the network with them loaded
+        from .onnx_backend import OnnxNetwork
+
+        onnx_p = Predictor(torch_p.features, _with_network(torch_p, OnnxNetwork.load(model)),
+                           torch_p.meta)  # fmt: skip
     probe = [VideoInput(title=t, subscribers=s) for t, s in (("Probe", 1e3), ("Another", 1e6))]
-    # the whole range: with a LightGBM-heavy blend the median barely involves the network
-    pairs = zip(torch_p.predict(probe), onnx_p.predict(probe), strict=True)
-    diff = max(abs(getattr(a, f) - getattr(b, f)) / max(getattr(a, f), 1e-9)
-               for a, b in pairs for f in ("low", "median", "high"))  # fmt: skip
+    # very young: the blend runs the network on just the rows below its age floor, often one
+    young = [VideoInput(title="Young", subscribers=5e4, age_days=0.05)]
+    diff = 0.0
+    for batch in (probe, probe[:1], young):
+        # the whole range: with a LightGBM-heavy blend the median barely involves the network
+        pairs = zip(torch_p.predict(batch), onnx_p.predict(batch), strict=True)
+        diff = max(diff, *(abs(getattr(a, f) - getattr(b, f)) / max(getattr(a, f), 1e-9)
+                           for a, b in pairs for f in ("low", "median", "high")))  # fmt: skip
+    if not diff <= MAX_EXPORT_DIFF:
+        remove_export(model)
+        raise typer.BadParameter(
+            f"the ONNX export's predictions differ from PyTorch's by {diff:.1e} (over "
+            f"{MAX_EXPORT_DIFF:.0e}); it was removed"
+        )
     typer.echo(f"Wrote {out} (max difference from PyTorch on a probe: {diff:.1e})")
     needs_torch = [
         f"{what} encoder ({kind})"
@@ -2033,7 +2063,9 @@ def update(
     reason = "--retrain always" if retrain == "always" else None
     unloadable = False
     try:
-        existing = Predictor.load(model)
+        # PyTorch, whatever YTVIEWS_BACKEND serves with: a retrain needs it anyway, and on ONNX
+        # a missing or stale export read as "no model", replacing it without the keep-better gate
+        existing = Predictor.load(model, backend="torch")
         old = existing.meta
     except FileNotFoundError:
         reason = reason or f"no model at {model}"
