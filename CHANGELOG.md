@@ -1154,6 +1154,10 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
     folder retrained in place reuses old vectors; use a new folder name, or clear the
     cache
     (`$YTVIEWS_CACHE_DIR`, default `~/.cache/ytviews`).
+- Tuning, backtest and benchmark review: a backtest fold is skipped when its test window
+  holds fewer than 10 videos, not 10 rows. A few videos refreshed many times passed, and
+  their error counted in the across-fold summary as much as a fold of hundreds. Tuning and
+  the benchmark had no findings.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

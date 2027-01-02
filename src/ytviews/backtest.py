@@ -20,6 +20,8 @@ from .features import FeatureBuilder, add_channel_history, log_views
 from .pipeline import _choose_blend_weight, _fit_gbm, _fit_regressor, _lightgbm_available
 from .train import BlendedRegressor, TrainConfig
 
+MIN_FOLD_TEST_VIDEOS = 10  # test videos a fold needs to count in the summary
+
 
 def _up_to(df: pd.DataFrame, published: pd.Series, edge, fraction: float) -> np.ndarray:
     """Rows of the videos before a fold edge: those published before it, then videos published
@@ -86,7 +88,9 @@ def backtest(
         lo, hi = edges[k], edges[k + 1]
         train = df[before[k]].reset_index(drop=True)
         test = df[before[k + 1] & ~before[k]].reset_index(drop=True)
-        if len(test) < 10 or train["video_id"].nunique() < 30:
+        # videos, not rows: two videos refreshed many times would pass a row count, and their
+        # error would weigh in the summary as much as a fold of hundreds
+        if test["video_id"].nunique() < MIN_FOLD_TEST_VIDEOS or train["video_id"].nunique() < 30:
             log(f"fold {k + 1}: skipped (too little data)")
             continue
         log(f"fold {k + 1}/{folds}: train up to {lo.date()} ({len(train)} rows), "
