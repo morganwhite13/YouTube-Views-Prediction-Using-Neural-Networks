@@ -35,13 +35,17 @@ def test_any_decode_error_is_an_unreadable_image(tmp_path, monkeypatch):
 
 
 def test_face_detection_scales_a_tall_image_down(monkeypatch):
-    import cv2
-
+    pytest.importorskip("cv2")
     shapes = []
-    real = cv2.cvtColor
-    monkeypatch.setattr(cv2, "cvtColor", lambda a, c: shapes.append(a.shape) or real(a, c))
+
+    class Detector:  # some OpenCV builds have no cascade detector: only the scaling is tested
+        def detectMultiScale(self, gray, *a, **k):  # noqa: N802 - OpenCV's name
+            shapes.append(gray.shape)
+            return []
+
+    monkeypatch.setattr(images, "_detector", Detector)
     images.face_stats(Image.new("RGB", (256, 8000)))
-    assert max(shapes[0][:2]) <= 320  # was: 256 x 8000, scanned whole
+    assert max(shapes[0]) <= 320  # was: 256 x 8000, scanned whole
 
 
 def test_every_onnx_export_is_checked_with_a_thumbnail(trained, tmp_path, monkeypatch):
