@@ -37,6 +37,10 @@ FIXED_GROUPS = ("video age",)
 # Groups explained against the video's own value when it gave none of their inputs: compared
 # with the average, an input nobody gave (imputed, flagged missing) would get an effect.
 OCR_TITLE_GROUP = "thumbnail text vs title"  # the OCR title-overlap column: it reads the title
+# the format columns a duration or Shorts flag sets: caption and HD are always given
+FORMAT_FROM_DURATION = ("log_duration", "duration_missing", "is_short", "short_known", "is_long")
+# channel-history columns imputed from subscribers when no history is given (SIZE_IMPUTED)
+HISTORY_FROM_SIZE = ("hist_median", "hist_mean", "hist_max")
 
 
 def not_given(video: VideoInput) -> set[str]:
@@ -48,16 +52,17 @@ def not_given(video: VideoInput) -> set[str]:
         and (video.channel_total_views is None)
     ):
         out.add("channel size")
-    if not video.recent_video_views and video.days_since_last_upload is None:
+    # the uploads' ages alone give the gap since the last one (recent_video_age_days)
+    if (not video.recent_video_views and video.days_since_last_upload is None
+            and not video.recent_video_age_days):  # fmt: skip
         out.add("channel history")
     if video.duration_s is None and video.is_short is None:
         out.add("format")
     if not video.language:
         out.add("language")
-    if not (video.description or "").strip():
-        out.add("description text")
-        if not video.tags:
-            out.add("description stats")
+    if not (video.description or "").strip() and not video.tags:
+        # the description text holds the tags too (description_text)
+        out.update(("description text", "description stats"))
     return out
 
 
@@ -92,6 +97,35 @@ def _baseline_inputs(predictor: Predictor, x: dict[str, np.ndarray]) -> dict[str
     if counts:
         base["category"][:] = known[max(counts, key=counts.get)]
     return base
+
+
+def _regroup(groups: dict, missing: set[str], base: dict, x: dict) -> dict:
+    """``groups`` adjusted for inputs partly given (``missing`` and ``base`` updated):
+
+    * no duration or Shorts flag: only their format columns are held at the video's value;
+      caption and HD are always given and keep their effect under "format";
+    * no channel history but a channel size: the history columns imputed from subscribers
+      belong to channel size (held at the video's value, the "average" baseline would carry
+      this channel's size, and the size effect would miss what flows through them).
+    """
+    from .features import NUMERIC_FEATURES
+
+    groups = dict(groups)
+    idx = {c: i for i, c in enumerate(NUMERIC_FEATURES)}
+    if "format" in missing and groups.get("format", (None, None))[1] is not None:
+        key, cols = groups["format"]
+        held = [idx[c] for c in FORMAT_FROM_DURATION if c in idx and idx[c] in cols]
+        base[key][:, held] = x[key][:, held]
+        groups["format"] = (key, [c for c in cols if c not in held])
+        missing.discard("format")
+    size = groups.get("channel size", (None, None))
+    hist = groups.get("channel history", (None, None))
+    if ("channel history" in missing and "channel size" not in missing
+            and size[1] is not None and hist[1] is not None):  # fmt: skip
+        moved = [idx[c] for c in HISTORY_FROM_SIZE if c in idx and idx[c] in hist[1]]
+        groups["channel history"] = (hist[0], [c for c in hist[1] if c not in moved])
+        groups["channel size"] = (size[0], size[1] + moved)
+    return groups
 
 
 def shapley_values(value: np.ndarray, n: int) -> np.ndarray:
@@ -131,6 +165,7 @@ def explain(
     if reference is None:
         base = _baseline_inputs(predictor, x)
         missing = not_given(video) & set(groups)
+        groups = _regroup(groups, missing, base, x)
         for name in missing:  # against its own (imputed) value: no effect, shown as not given
             key, cols = groups[name]
             if cols is None:

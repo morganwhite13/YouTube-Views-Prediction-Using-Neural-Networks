@@ -19,7 +19,8 @@ def test_inputs_nobody_gave_have_no_effect(trained):
     p = Predictor.load(trained[0])
     ex = explain(p, BARE)
     effects = ex.effects.set_index("group")
-    for group in ("channel history", "format", "language", "description text"):
+    # (format is given: caption and HD always are, round 167; its duration columns are held)
+    for group in ("channel history", "language", "description text"):
         if group in effects.index:
             assert not effects.loc[group, "given"]
             assert effects.loc[group, "log_effect"] == 0  # was a factor for imputed values

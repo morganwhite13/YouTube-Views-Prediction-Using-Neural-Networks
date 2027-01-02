@@ -1183,6 +1183,15 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   exactly as before; the synthetic README data always fits (checked: all 2,927 videos'
   text is identical), so its figures are unchanged. There is no real-data measurement of
   the effect.
+- Explanation review fixes (what each input did to a prediction):
+  - Tags alone count as giving the description text (it holds them), and uploads' ages
+    alone as giving the channel history (they set the gap); both showed "not given" with
+    their effect hidden in the baseline.
+  - Without a duration, only the duration and Shorts columns are held at the video's
+    value: caption and HD are always given and keep their effect under "format".
+  - With subscribers but no history, the history the model imputes from subscribers
+    counts under channel size. The "average inputs" baseline carried this channel's size,
+    so a 1M- and a 1K-subscriber channel had different "average" videos.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
