@@ -33,6 +33,13 @@ DEGRADED_RATIO = 1.25  # live MAE this much above the training-time test MAE -> 
 #   0-8.5%, but caught a real 1.5x degradation less often (spread: 90% -> 82%; 5 channels:
 #   77% -> 57%; one channel: never). A false alarm costs one retrain that the keep-better
 #   gate then judges; a missed one keeps a worse model: the rule stays as it is.
+# Measured again (round 153, the README store replayed: a model trained on it as of 16 Dec,
+# scored on later uploads): the *saved* model is the refit on all data, and its live error
+# was 0.72-0.78x the reference (0.534 on 57 videos by 23 Dec, 0.490 on 107 by 30 Dec,
+# against 0.680 from the train-split model's 260 test videos). So a real degradation must
+# reach about 1.6-1.7x before it shows as 1.25x. One replay, one seed: not yet a basis for
+# another threshold. The reference is also only channels the split trained on in effect:
+# on the README data every test video's channel was in the training rows (267 of 267).
 MIN_VIDEOS = 30
 # Videos whose prediction isn't a number are left out of the live error (one made it NaN, an
 # alarm nothing could clear); more than this share of them is itself "degraded".

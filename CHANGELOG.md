@@ -1046,6 +1046,16 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
     train-split model, not its refit; the reference includes test videos from channels the
     split's training rows lacked, which live scoring leaves out; models saved before
     `monitor_reference` compare with an all-snapshot error.
+- Measured the three monitor and gate questions on the README store replayed in time (a
+  model trained on it as of 16 Dec, a candidate as of 23 Dec, scored on later uploads):
+  - The gate's candidate is its train-split model, trained on less data: the gate
+    promoted (0.526 vs 0.534 on 57 shared videos), and the two refits were level on the 49
+    uploads neither saw (0.432 vs 0.417). No change.
+  - The reference's channels: every test video's channel was in the training rows (267 of
+    267), so there was nothing to exclude here. No change.
+  - The saved refit's live error was 0.72-0.78x its reference (0.534 and 0.490 against
+    0.680), so a degradation must reach about 1.6-1.7x before the 1.25x alarm. Recorded
+    in `monitor.py`; one replay and one seed are not enough to change the threshold.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

@@ -198,6 +198,13 @@ def gate_candidate(current: Predictor, candidate_dir: str | Path, df: pd.DataFra
     The candidate's saved model has been refit on everything, so it is judged by its held-out
     test predictions (``test_predictions.csv``, made before the refit), on the test videos the
     current model never saw. Name order: ("current", "candidate").
+
+    Those predictions are the train-split model's, which under a time split trained on less
+    data than the candidate that is saved. Replayed on the README store (current trained as
+    of 16 Dec, candidate as of 23 Dec): the gate promoted (0.526 vs 0.534 on 57 shared
+    videos), and on the 49 later uploads neither saw the two refits were level (0.432 vs
+    0.417). The gate only declines a candidate that is clearly worse, which leaves room for
+    that handicap.
     """
     names = ("current", "candidate")
     held_out = pd.read_csv(Path(candidate_dir) / "test_predictions.csv")
