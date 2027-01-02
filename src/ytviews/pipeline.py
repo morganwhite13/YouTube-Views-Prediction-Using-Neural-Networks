@@ -102,7 +102,7 @@ def _fit_gbm(df, features, seed, context_dropout=0.3, augmented_weight=0.3, targ
     return model.model_
 
 
-MIN_BLEND_ROWS = 10  # inner-split rows needed to choose a blend weight and calibrate it
+MIN_BLEND_ROWS = 10  # inner-split videos needed to choose a blend weight and calibrate it
 
 
 def _choose_blend_weight(train, split, features, config, log, context_dropout, target="views"):
@@ -113,10 +113,17 @@ def _choose_blend_weight(train, split, features, config, log, context_dropout, t
     re-calibrated on the same inner split (see :func:`_calibrate_blend`).
     """
     itr, iva = split_frame(train, split, test_size=0.2, seed=config.seed)
-    if len(iva) < MIN_BLEND_ROWS or len(itr) < MIN_BLEND_ROWS:
+    # Counted in videos, not rows: ten snapshots of one video are one video's errors, and
+    # the weight and the served range's stretch would be fitted to it alone. The inner
+    # network also needs 2 groups (channels, with a channel split) to train and stop on.
+    videos = train["video_id"].to_numpy()
+    n_val, n_inner = len(pd.unique(videos[iva])), len(pd.unique(videos[itr]))
+    inner_groups = len(np.unique(split_groups(train.iloc[itr], split))) if len(itr) else 0
+    if n_val < MIN_BLEND_ROWS or n_inner < MIN_BLEND_ROWS or inner_groups < 2:
         # e.g. most videos share the newest publish date, so a time split leaves nothing
         # after the cutoff: no basis for a mix or its range. Use the network alone.
-        log(f"Too few rows for an inner validation split ({len(iva)}); using the network alone")
+        log(f"Too few videos for an inner validation split ({n_val} to validate, {n_inner} "
+            f"to train in {inner_groups} group(s)); using the network alone")  # fmt: skip
         return 1.0, None, None
     inner, val = train.iloc[itr].reset_index(drop=True), train.iloc[iva].reset_index(drop=True)
     # Features fitted on the inner rows only, as the final model's are fitted without the test
@@ -143,7 +150,8 @@ def _choose_blend_weight(train, split, features, config, log, context_dropout, t
         log(f"Left {int((~ok).sum())} inner-validation rows with non-finite values out of "
             "the blend and its range")  # fmt: skip
         p_nn, p_gbm, y_val, q = p_nn[ok], p_gbm[ok], y_val[ok], q[ok]
-    if not len(y_val):
+    if len(y_val) < MIN_BLEND_ROWS:
+        log(f"Too few finite inner-validation rows ({len(y_val)}); using the network alone")
         return 1.0, None, None
     errors = {w: float(np.abs(w * p_nn + (1 - w) * p_gbm - y_val).mean()) for w in BLEND_WEIGHTS}
     best = min(errors, key=errors.get)

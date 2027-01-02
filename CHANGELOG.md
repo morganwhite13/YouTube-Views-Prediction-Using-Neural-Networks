@@ -1198,6 +1198,17 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   1-hour-old video that needs a log-age spread under 0.55; the README model's is 1.60.
   Passing the age unclipped would change saved and exported models' inputs, so the limit
   is noted in the code instead. The blend and the baselines had no findings.
+- Training review fixes, for tiny datasets:
+  - The blend weight and its range need 10 videos on each side of the inner split, not 10
+    rows, and 2 inner groups. Ten snapshots of one video had set the weight and the
+    stretch of every served range; a channel split with 2 training channels crashed while
+    training the inner network. Both now use the network alone.
+  - A member whose training split has fewer than 2 rows is an error. Every batch needs 2
+    rows, so it had been saved untrained, with normal-looking metrics.
+  - Recorded, not changed: with a time split, each member stops early and calibrates on
+    random held-out videos, not the newest. On the README data the network alone still
+    covers 86% of the newest test uploads (target 80%), so a time-ordered holdout is not
+    needed there.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

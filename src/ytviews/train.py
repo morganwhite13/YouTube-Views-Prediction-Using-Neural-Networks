@@ -143,6 +143,9 @@ class NeuralRegressor:
             splitter = GroupShuffleSplit(n_splits=1, test_size=cfg.val_fraction, random_state=seed)
             tr, va = next(splitter.split(y, groups=groups))
             va = va[real[va]]
+            if len(tr) < 2:  # every batch needs 2 rows: the member would never be trained
+                raise ValueError(f"member {k + 1}'s training split has {len(tr)} row(s); "
+                                 "training needs more videos")  # fmt: skip
             if not len(va):  # every held-out row a copy: nothing real to stop or calibrate on
                 raise ValueError("the validation split holds no real rows; pass groups that "
                                  "tie each augmented copy to its original")  # fmt: skip
