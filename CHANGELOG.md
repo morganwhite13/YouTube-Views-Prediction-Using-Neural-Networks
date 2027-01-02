@@ -1168,6 +1168,16 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
     temporary ones); it raised "attempt to write a readonly database".
   - A WAL database that can't be opened as it is (a read-only mount with no `-shm` file
     beside it) is opened read-only and unchanging instead of failing.
+- Features and text review fixes:
+  - A planned video's channel history and gap leave out an upload from the hour before
+    it, as training does (an upload that close is its twin; training's gaps are never
+    under an hour). A video planned right after an upload was given a gap and history no
+    training row has.
+  - The fine-tuned title encoder (`sbert-ft`) encodes, and rebuilds after loading, under
+    the shared encoder lock: two API requests at once could fail with "Already borrowed".
+  - Not changed yet, as both change the model's inputs and need measuring first: tags are
+    appended after the description and cut off with it at 1000 characters, and the
+    fine-tuned title encoder is tuned on the same rows the network then trains on.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

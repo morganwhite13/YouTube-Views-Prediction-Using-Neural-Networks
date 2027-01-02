@@ -47,8 +47,10 @@ def test_published_a_moment_ago_counts_as_now():
     row = _row(published_at=just, channel_video_count=10,
                recent_video_views=[5e3, 4e3], recent_video_age_days=[20 / 1440, 3.0])  # fmt: skip
     assert row["channel_video_count"] == 11  # was 10: treated as already out
-    assert row["hist_count"] == 2  # was 1: the upload 20 minutes ago was dropped
-    assert row["gap_days"] == pytest.approx(20 / 1440, abs=1e-3)  # was 3 days
+    # the upload 20 minutes before it is its twin, as in training (round 165): not history,
+    # and the gap is from the one 3 days ago
+    assert row["hist_count"] == 1
+    assert row["gap_days"] == pytest.approx(3.0, abs=1e-3)
 
 
 def test_views_without_ages_for_a_video_already_out_get_a_note():

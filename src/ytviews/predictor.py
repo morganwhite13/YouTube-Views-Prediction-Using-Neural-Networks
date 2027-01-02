@@ -288,10 +288,9 @@ class VideoInput:
         now = now or datetime.now(timezone.utc)
         wait = (published - now).total_seconds() / 86400
         gaps = [float(a) + wait for a in self.recent_video_age_days]
-        if wait < 0:  # a live video: the channel's list may include the video itself
-            gaps = [g for g in gaps if g > SAME_UPLOAD_DAYS]
-        else:
-            gaps = [g for g in gaps if g >= 0]
+        # over an hour before it, as training measures gaps (an upload within the hour is a
+        # twin, and for a live video the list may include the video itself)
+        gaps = [g for g in gaps if g > SAME_UPLOAD_DAYS]
         return min(gaps) if gaps else np.nan
 
 

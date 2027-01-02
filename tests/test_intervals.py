@@ -68,8 +68,8 @@ def test_gap_since_the_last_upload_for_a_video_already_out():
 def test_history_ages_are_floored_as_in_training():
     from ytviews.features import MIN_AGE_DAYS, history_from_recent
 
-    h = history_from_recent([1e4], [0.0])  # uploaded moments ago
-    assert h["hist_log_age"] == pytest.approx(np.log1p(MIN_AGE_DAYS))
+    h = history_from_recent([1e4], [0.05])  # uploaded just over an hour ago
+    assert h["hist_log_age"] == pytest.approx(np.log1p(max(0.05, MIN_AGE_DAYS)))
 
 
 def test_the_gap_uses_the_newest_upload_from_before_the_video():
@@ -84,11 +84,13 @@ def test_the_gap_uses_the_newest_upload_from_before_the_video():
     assert np.isnan(v._gap_days(now - timedelta(days=30), now))  # every upload came after it
 
 
-def test_a_video_planned_now_right_after_an_upload_has_a_zero_gap():
+def test_a_video_planned_now_right_after_an_upload_treats_it_as_a_twin():
     from ytviews.predictor import VideoInput
 
+    # as in training: an upload within the hour before a video is its twin, neither its
+    # history nor the last upload (training's gaps are never under an hour)
     row = VideoInput(title="t", recent_video_views=[1000.0], recent_video_age_days=[0.0]).to_row()
-    assert row["gap_days"] == 0.0
+    assert np.isnan(row["gap_days"]) and row["hist_count"] == 0.0
 
 
 def test_a_planned_video_counts_itself_in_the_channel_count_as_in_training():

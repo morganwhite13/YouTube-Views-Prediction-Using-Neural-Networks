@@ -414,13 +414,14 @@ def history_from_recent(
     """
     views = np.asarray(recent_views or [], dtype=float)
     ages = np.asarray(recent_age_days or [], dtype=float)[: views.size]  # the same uploads
-    if wait_days < 0:
-        if ages.size != views.size:
-            # a video already out, and no ages to tell which uploads came before it: the list
-            # may hold the video itself, whose own views must not be its history
-            views, ages = views[:0], ages[:0]
+    if wait_days < 0 and ages.size != views.size:
+        # a video already out, and no ages to tell which uploads came before it: the list
+        # may hold the video itself, whose own views must not be its history
+        views, ages = views[:0], ages[:0]
+    if ages.size == views.size:
         # strictly before, with an hour's slack: the channel's list may include the video
-        # itself (age ~ its own), which would put its own views in its history
+        # itself (age ~ its own), which would put its own views in its history; and for a
+        # planned video, as training reads it: an upload within the hour before is its twin
         before = ages + wait_days > SAME_UPLOAD_DAYS
         views, ages = views[before], ages[before]
     views, ages = views[:HISTORY_WINDOW], ages[:HISTORY_WINDOW]

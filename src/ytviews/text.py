@@ -228,7 +228,9 @@ class FineTunedSentenceEncoder(SentenceTransformerEncoder):
 
         if len(texts) == 0:  # encode([]) is a 1-D (0,) array, which breaks standardising
             return np.zeros((0, self.output_dim), dtype=np.float32)
-        with torch.no_grad():
+        # one shared tokenizer ("Already borrowed" from two API requests at once) and one
+        # lazy rebuild after loading: both under the lock, as the base encoder does
+        with ENCODE_LOCK, torch.no_grad():
             out = self._model().encode(
                 list(texts), batch_size=64, normalize_embeddings=True, show_progress_bar=False
             )
