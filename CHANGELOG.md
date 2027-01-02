@@ -1063,6 +1063,10 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   which mixes test videos at refreshed and at weeks-stale snapshots (0.62 vs 0.83 on
   16 Dec), not from a fixed refit bias, so scaling it would not help. No change; recorded
   in `monitor.py`. A scheduled retrain covers what the alarm misses.
+- An age-matched drift reference (the test error per age bucket, weighted by the live
+  videos' ages), measured on the same ten replayed models: the ratio's spread barely
+  narrowed (0.75-1.05, standard deviation 0.099 vs 0.111) and a 1.5x degradation was caught
+  50% of the time on average vs 47%. Not worth the change; recorded in `monitor.py`.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

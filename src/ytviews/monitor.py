@@ -46,7 +46,10 @@ DEGRADED_RATIO = 1.25  # live MAE this much above the training-time test MAE -> 
 # reference mixes test videos at their last snapshot, some refreshed and some weeks stale
 # (those score worse: 0.83 vs 0.62 on 16 Dec), and even the freshest snapshot alone gives
 # 0.50-0.69. No fixed factor fits that spread, so the rule stays; `--retrain always` (or a
-# scheduled retrain) covers what it misses.
+# scheduled retrain) covers what it misses. An age-matched reference (the test error per age
+# bucket, weighted by the live videos' ages) barely helped on the same ten models (ratio
+# 0.75-1.05, sd 0.099 vs 0.111; 1.5x caught 50% vs 47% on average): the spread is in which
+# videos the test split holds, not their ages.
 MIN_VIDEOS = 30
 # Videos whose prediction isn't a number are left out of the live error (one made it NaN, an
 # alarm nothing could clear); more than this share of them is itself "degraded".
