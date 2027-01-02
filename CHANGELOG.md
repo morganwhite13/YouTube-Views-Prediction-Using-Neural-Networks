@@ -1022,6 +1022,17 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
     an error for every upload and stopped the report.
   - Measured, no change: the calibrated range covers 79.5% of the README data's 244 held-out
     pairs in-sample and 77.9% out of fold (5 folds), too small a gap to refit for.
+- Channel report review fixes:
+  - "Biggest wins" holds only uploads above expectation and "Biggest misses" only those
+    below; the factor-sorted table was split in half, so a channel whose uploads all fell
+    short listed misses as wins. A side with none says so.
+  - A naive `now` is UTC for the whole report; the publish-time grid read it in the
+    report's time zone, hours off the moment the rest describes.
+  - "Still growing" leaves out uploads not yet out at `now`.
+  - Not changed: `pulse` scores live uploads with the channel's subscriber count today (the
+    API gives no history; a month's growth is small next to the range), and the digest's
+    re-estimate of subscribers keys on the snapshots video rows carry (a refresh stopped
+    between channels and videos is the only case that differs).
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

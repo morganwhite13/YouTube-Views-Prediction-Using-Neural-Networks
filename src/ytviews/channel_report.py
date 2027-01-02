@@ -88,6 +88,10 @@ def _mode(values: pd.Series, default: str) -> str:
     return str(m.iloc[0]) if len(m) else default
 
 
+def _side_table(rows: pd.DataFrame, empty: str) -> str:
+    return _video_table(rows) if len(rows) else f'<p class="note">{html.escape(empty)}</p>'
+
+
 def _video_table(rows: pd.DataFrame) -> str:
     body = "".join(
         f'<tr><td class="t">{_text(r.title)}</td><td>{r.published_at}</td>'
@@ -309,10 +313,9 @@ def live_uploads(
         # under an hour: too early to compare with the model (its ages start there)
         if not MIN_AGE_DAYS <= a < min(max_age_days, horizon_days):
             continue
-        if now is not None and (cutoff - row["published_at"]).total_seconds() / 86400 >= min(
-            max_age_days, horizon_days
-        ):
-            continue
+        since = None if now is None else (cutoff - row["published_at"]).total_seconds() / 86400
+        if since is not None and not 0 <= since < min(max_age_days, horizon_days):
+            continue  # too old by then, or not out yet
         earlier = videos[videos["published_at"] < row["published_at"]]  # every snapshot
         video = _video_from_row(row, earlier, at_publish)
         nc = predictor.track(video, float(row["views"]), float(a),
@@ -430,6 +433,10 @@ def channel_report_html(
     live_horizon_days: float = 30,
     now: datetime | None = None,
 ) -> str:
+    if now is not None and now.tzinfo is None:
+        # one reading of a naive time for the whole report: UTC, as live_uploads and
+        # next_video read it (publish_times would read it in timezone_name)
+        now = now.replace(tzinfo=timezone.utc)
     # ``df``: every snapshot, so each video's history is as of its publish date (as training)
     table = outliers(predictor, df, channel_id, latest_only=True)
     # publish dates in the report's time zone, as its publish times are (outliers' are UTC)
@@ -465,6 +472,10 @@ def channel_report_html(
         else ""
     )
     created = (now or datetime.now(timezone.utc)).strftime("%d %B %Y")
+    # each side only holds its own kind: a channel whose uploads all fell short has no wins
+    # (table is sorted by factor, best first)
+    wins = table[table["factor"] >= 1].head(top)
+    misses = table[table["factor"] < 1].tail(top).iloc[::-1]
     subs_text = "hidden" if pd.isna(subs) else _fmt_views(subs)
     return f"""<meta charset="utf-8">
 <title>{html.escape(name)} Channel Report</title>
@@ -497,11 +508,11 @@ def channel_report_html(
   {_terms_section(title_terms(table))}
   <section>
     <h2>Biggest wins</h2>
-    {_video_table(table.head(min(top, (len(table) + 1) // 2)))}
+    {_side_table(wins, "No upload beat the model's expectation.")}
   </section>
   <section>
     <h2>Biggest misses</h2>
-    {_video_table(table.tail(min(top, len(table) // 2)).iloc[::-1])}
+    {_side_table(misses, "No upload fell short of the model's expectation.")}
   </section>
   <section>
     <h2>When to publish next</h2>
