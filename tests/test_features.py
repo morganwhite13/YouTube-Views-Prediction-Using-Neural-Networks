@@ -42,10 +42,33 @@ def test_channel_history_uses_only_earlier_uploads():
     assert np.isclose(df["hist_max"].iloc[3], np.log1p(10_000))  # never sees its own views
 
 
-def test_channel_average_excludes_the_video_itself():
-    df = add_channel_history(_frame([100, 300]))
-    assert df.set_index("video_id").loc["v0", "channel_avg_views"] == 300
-    assert df.set_index("video_id").loc["v1", "channel_avg_views"] == 100
+def test_channel_average_excludes_the_video_itself_and_later_uploads():
+    df = add_channel_history(_frame([100, 300])).set_index("video_id")
+    # v0 was the channel's first upload: v1's 300 views came later, so no average was known
+    assert np.isnan(df.loc["v0", "channel_avg_views"])
+    assert df.loc["v1", "channel_avg_views"] == 100
+
+
+def test_a_later_viral_upload_does_not_raise_earlier_videos_channel_average():
+    df = add_channel_history(_frame([100, 200, 5_000_000])).set_index("video_id")
+    assert df.loc["v1", "channel_avg_views"] == 100  # was (100 + 5M) / 2
+
+
+def test_videos_without_a_channel_id_get_no_shared_history():
+    raw = _frame([100, 200, 300])
+    raw["channel_id"] = ""
+    df = add_channel_history(raw)
+    assert df["hist_median"].isna().all() and df["gap_days"].isna().all()
+
+
+def test_shorts_by_length_use_the_limit_of_their_date():
+    raw = _frame([100, 200])
+    raw["duration_s"] = 120.0
+    raw["is_short"] = np.nan
+    raw.loc[0, "published_at"] = pd.Timestamp("2022-05-01", tz="UTC")
+    raw.loc[1, "published_at"] = pd.Timestamp("2025-05-01", tz="UTC")
+    num = numeric_frame(add_channel_history(raw))
+    assert list(num["is_short"]) == [0.0, 1.0]  # 2 minutes: a Short only from October 2024
 
 
 def test_history_from_recent_matches_training_definition():
@@ -54,6 +77,15 @@ def test_history_from_recent_matches_training_definition():
     assert h["hist_count"] == 2
     empty = history_from_recent([])
     assert empty["hist_count"] == 0 and np.isnan(empty["hist_median"])
+
+
+def test_history_at_prediction_uses_the_same_uploads_as_training():
+    # ages describe the uploads whose views are given, not extra ones
+    h = history_from_recent([100, 1000, 10], [5, 7, 9, 400, 500, 600])
+    assert np.isclose(h["hist_log_age"], np.log1p(7))
+    # a video out 30 days: uploads aged 2 and 10 days came after it and are left out
+    h = history_from_recent([10, 20, 1e4, 2e4], [2, 10, 40, 60], wait_days=-30)
+    assert h["hist_count"] == 2 and np.isclose(h["hist_max"], np.log1p(2e4))
 
 
 def test_numeric_frame_shape_and_title_flags():

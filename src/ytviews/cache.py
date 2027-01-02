@@ -6,12 +6,15 @@ every tuning trial). Embeddings are cached by a hash of the *content* (the text,
 file's bytes), per model, in a small SQLite file.
 
 Location: ``$YTVIEWS_CACHE_DIR`` (default ``~/.cache/ytviews``). Set ``YTVIEWS_CACHE=0`` to
-disable. Thumbnail face detection is cached the same way; the offline TF-IDF encoder and plain
-image statistics are fast and are not cached.
+disable. Thumbnail face detection is cached the same way; the offline TF-IDF encoder is fast
+and not cached, and plain image statistics are remembered in memory for the run (see
+``images._cached_stats``).
 """
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import hashlib
 import logging
 import os
@@ -28,21 +31,61 @@ def cache_dir() -> Path:
     return Path(os.environ.get("YTVIEWS_CACHE_DIR", Path.home() / ".cache" / "ytviews"))
 
 
+_REQUEST = contextvars.ContextVar("ytviews_request", default=False)
+
+
 def enabled() -> bool:
+    """Whether to use the on-disk cache: not inside an API request (see :func:`request`)."""
+    if _REQUEST.get():
+        return False
     return os.environ.get("YTVIEWS_CACHE", "1").lower() not in ("0", "false", "no", "off")
+
+
+def in_request() -> bool:
+    return _REQUEST.get()
+
+
+@contextlib.contextmanager
+def request():
+    """Encoding for a caller's request: nothing is kept, on disk or in memory. Otherwise any
+    caller could fill the disk with one cache entry per uploaded thumbnail or title, and the
+    caches would keep other people's unpublished drafts."""
+    token = _REQUEST.set(True)
+    try:
+        yield
+    finally:
+        _REQUEST.reset(token)
+
+
+def enter_request() -> None:
+    """For code that only ever serves callers' inputs (the web app's script run): the rest of
+    the current context keeps nothing, as inside :func:`request`."""
+    _REQUEST.set(True)
 
 
 def text_key(text: str) -> str:
     return hashlib.sha1(text.encode("utf-8")).hexdigest()
 
 
+def no_path(path) -> bool:
+    """True for a missing path: None, NaN, pandas' NA (string/Arrow columns) or empty."""
+    if path is None:
+        return True
+    try:
+        if path != path:  # NaN
+            return True
+    except TypeError:  # pd.NA: its truth value is ambiguous
+        return True
+    return not str(path)
+
+
 def file_key(path) -> str | None:
     """Hash of a file's bytes, or None when there is no readable file."""
-    if path is None or (isinstance(path, float) and path != path) or not str(path):
+    if no_path(path):
         return None
     try:
         return hashlib.sha1(Path(path).read_bytes()).hexdigest()
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError):
         return None
 
 
@@ -77,7 +120,10 @@ class EmbeddingCache:
                 f"SELECT key, vec FROM emb WHERE ns = ? AND key IN ({','.join('?' * len(chunk))})",
                 [self.namespace, *chunk],
             )
-            out.update({k: np.frombuffer(v, dtype=np.float32) for k, v in rows})
+            # a torn write or another tool's row (not whole float32s, or NULL) is a miss, encoded
+            # again, not an error that stops the run the cache is only there to speed up
+            out.update({k: np.frombuffer(v, dtype=np.float32) for k, v in rows
+                        if isinstance(v, bytes) and len(v) % 4 == 0})  # fmt: skip
         return out
 
     def put_many(self, items: dict[str, np.ndarray]) -> None:
@@ -116,7 +162,9 @@ def cached_encode(
     if enabled():
         try:
             cache = EmbeddingCache(namespace)
-            known = cache.get_many(keys)
+            # a vector of another length (a model swapped under the same name, a feature
+            # count that changed, a truncated blob) is re-encoded rather than crashing below
+            known = {k: v for k, v in cache.get_many(keys).items() if np.size(v) == dim}
         except (sqlite3.Error, OSError) as exc:
             log.warning("embedding cache unavailable (%s); encoding without it", exc)
             cache = None

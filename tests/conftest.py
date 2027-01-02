@@ -1,6 +1,12 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import os
+
+# Same CLI output everywhere: Typer forces a coloured terminal when GITHUB_ACTIONS is set, which
+# puts ANSI codes inside wrapped messages on CI only. Set before anything imports Typer.
+os.environ["NO_COLOR"] = "1"
+
+from datetime import datetime, timezone  # noqa: E402
 
 import pytest
 
@@ -9,6 +15,52 @@ from ytviews.pipeline import run_experiment
 from ytviews.store import VideoStore
 from ytviews.synthetic import write_synthetic_db
 from ytviews.train import TrainConfig
+
+_NETWORK_ATTEMPTS: list = []
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _no_network():
+    """Tests stay offline (CONTRIBUTING.md): connections beyond this machine are refused and
+    recorded, and the test that made one fails (see _offline_check), even if the code under
+    test swallowed the error. Proxy variables are cleared so a proxy can't hide the host."""
+    import socket
+
+    real_connect = socket.socket.connect
+
+    def guarded(self, address):
+        host = address[0] if isinstance(address, tuple) else address
+        local = not isinstance(host, str) or host in ("localhost", "127.0.0.1", "::1", "")
+        if not local and not host.startswith(("/", "\0")):
+            _NETWORK_ATTEMPTS.append(address)
+            raise OSError(f"tests must not use the network (tried {address!r})")
+        return real_connect(self, address)
+
+    real_getaddrinfo = socket.getaddrinfo
+
+    def guarded_lookup(host, *args, **kwargs):
+        if isinstance(host, str) and host not in ("localhost", "127.0.0.1", "::1", ""):
+            _NETWORK_ATTEMPTS.append(host)
+            raise socket.gaierror(f"tests must not use the network (looked up {host!r})")
+        return real_getaddrinfo(host, *args, **kwargs)
+
+    mp = pytest.MonkeyPatch()
+    mp.setattr(socket, "getaddrinfo", guarded_lookup)
+    for var in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy",
+                "all_proxy"):  # fmt: skip
+        mp.delenv(var, raising=False)
+    mp.setattr(socket.socket, "connect", guarded)
+    yield
+    mp.undo()
+
+
+@pytest.fixture(autouse=True)
+def _offline_check():
+    before = len(_NETWORK_ATTEMPTS)
+    yield
+    tried = _NETWORK_ATTEMPTS[before:]
+    if tried:
+        pytest.fail(f"this test tried to use the network: {sorted(set(map(str, tried)))[:3]}")
 
 
 @pytest.fixture(autouse=True, scope="session")

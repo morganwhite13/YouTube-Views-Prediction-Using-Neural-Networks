@@ -15,6 +15,7 @@ features and ``missing=True``, so a model can be used with or without a thumbnai
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from collections.abc import Sequence
 from pathlib import Path
@@ -35,16 +36,184 @@ def thumbnail_dir_for(db_path: str | Path) -> Path:
     return db_path.parent / f"{db_path.stem}_thumbnails"
 
 
-def _open(path: Any):
+# How a thumbnail file becomes the RGB image the encoders see. 1: Pillow's plain convert.
+# 2: upright (EXIF), 16-bit and float images scaled to 8 bits, transparency on white, a 4:3
+# frame letterboxing a 16:9 picture (YouTube's "high" thumbnail, which training uses) cropped
+# to the picture as a draft is, and images too small to read rejected. Encoders record the
+# version they were fitted with: a model saved before keeps reading images as it was trained.
+DECODE_VERSION = 2
+MIN_SIDE = 8  # pixels: a tracking pixel or a broken download is no thumbnail
+# YouTube's 4:3 thumbnail sizes (default, hqdefault, sddefault): only these are letterboxed
+YOUTUBE_FRAMES = {(120, 90), (480, 360), (640, 480)}
+
+
+# Uploaded thumbnails (the API, the web app) are checked before anything is decoded.
+MAX_UPLOAD_BYTES = 2_000_000
+# A small, highly compressible PNG can declare an enormous image that is only decoded
+# later; YouTube thumbnails are at most 1280x720, so anything far beyond that is refused.
+MAX_UPLOAD_PIXELS = 4096 * 4096
+UPLOAD_FORMATS = ("JPEG", "PNG", "WEBP")
+# the clean PNG of a noisy 4096x4096 upload is ~50 MB, written to a temp file: refused past
+# this (a real thumbnail, at most 1280x720, is a few MB)
+MAX_CLEAN_BYTES = 16_000_000
+_PNG_MODES = {"1", "L", "LA", "I", "I;16", "P", "RGB", "RGBA"}  # what PNG stores as is
+
+
+class UploadError(ValueError):
+    """An uploaded thumbnail that is refused. ``kind``: too_big, too_many_pixels,
+    not_an_image, unreadable or too_small (an HTTP status each, in the API)."""
+
+    def __init__(self, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
+def clean_upload(data: bytes) -> bytes:
+    """An uploaded image as a clean PNG of the same pixels, or :class:`UploadError`.
+
+    Only JPEG, PNG and WebP are opened (Pillow would otherwise also open EPS, decoded by
+    Ghostscript if installed, PSD, TIFF and others), the size is checked from the header
+    before anything is decoded, and the whole image is decoded now (``verify()`` checks
+    almost nothing in a JPEG). Transparency, bit depth and the orientation tag are kept:
+    each model's encoder reads the image as it was trained to (:data:`DECODE_VERSION`).
+    """
+    import io
+
     from PIL import Image
 
-    if path is None or (isinstance(path, float) and np.isnan(path)) or not str(path):
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise UploadError("too_big", "thumbnail is larger than 2 MB")
+    try:
+        img = Image.open(io.BytesIO(data), formats=UPLOAD_FORMATS)
+    except Exception as exc:  # noqa: BLE001 - any decoder error means "not an image"
+        raise UploadError("not_an_image", "not a readable JPEG, PNG or WebP image") from exc
+    with img:
+        width, height = img.size
+        if width * height > MAX_UPLOAD_PIXELS:
+            raise UploadError(
+                "too_many_pixels", f"thumbnail is {width}x{height}; at most 4096x4096 is accepted"
+            )
+        try:
+            img.load()
+            exif = img.getexif()
+            if img.mode not in _PNG_MODES:  # CMYK, YCbCr...: no PNG form
+                img = img.convert("RGBA" if "A" in img.mode else "RGB")
+            out = io.BytesIO()
+            img.save(out, format="PNG", exif=exif)
+        except Exception as exc:  # noqa: BLE001
+            raise UploadError("unreadable", "not a readable image") from exc
+    if min(width, height) < MIN_SIDE:
+        raise UploadError("too_small", "too small to be a thumbnail")
+    if out.tell() > MAX_CLEAN_BYTES:
+        raise UploadError("too_big", f"thumbnail is {width}x{height} of detail that doesn't "
+                          "compress; send one at most 1280x720")  # fmt: skip
+    return out.getvalue()
+
+
+def _normalise(img):
+    """Decode version 2 of an open PIL image (see :data:`DECODE_VERSION`), or None."""
+    from PIL import Image, ImageOps
+
+    img = ImageOps.exif_transpose(img)
+    if img.mode in ("I", "F") or img.mode.startswith("I;16"):
+        a = np.asarray(img, dtype=np.float64)
+        top = a.max() if a.size else 0.0
+        # floats in 0..1, else 16-bit counts: Pillow's convert clips them to 0 or 255
+        scale = 255.0 if img.mode == "F" and top <= 1.0 else (255.0 / 65535.0 if top > 255 else 1)
+        img = Image.fromarray(np.clip(a * scale, 0, 255).astype(np.uint8), "L")
+    if img.mode in ("RGBA", "LA", "PA", "La", "RGBa") or (
+        img.mode == "P" and "transparency" in img.info
+    ):
+        rgba = img.convert("RGBA")
+        img = Image.alpha_composite(Image.new("RGBA", rgba.size, (255, 255, 255, 255)), rgba)
+    img = img.convert("RGB")
+    w, h = img.size
+    if min(w, h) < MIN_SIDE:
+        return None
+    if (w, h) in YOUTUBE_FRAMES:
+        band = h // 8
+        lum = np.asarray(img.convert("L"), dtype=np.float32)
+        bars = np.concatenate([lum[:band], lum[-band:]])
+        edge = max(2, band // 8)  # the picture's first rows just inside the bars
+        inside = np.concatenate([lum[band : band + edge], lum[h - band - edge : h - band]])
+        # black bars with a visible edge: a dark 4:3 picture (night sky, dark floor) has
+        # no edge where the bars would end, and is left whole
+        if bars.mean() < 16 and bars.std() < 8 and inside.mean() > bars.mean() + 16:
+            img = img.crop((0, band, w, h - band))
+    return img
+
+
+def _open(path: Any, decode: int = DECODE_VERSION):
+    from PIL import Image
+
+    from .cache import no_path
+
+    if no_path(path):
         return None
     try:
         with Image.open(path) as img:
-            return img.convert("RGB")
-    except (OSError, ValueError):
+            return _normalise(img) if decode >= 2 else img.convert("RGB")
+    # DecompressionBombError (over twice Pillow's pixel limit) is not an OSError: without it,
+    # one huge thumbnail stopped a whole training run instead of counting as unreadable
+    # a corrupt PNG chunk raises SyntaxError, some truncated files EOFError
+    # anything else a malformed file raises in a decoder or EXIF parsing (struct.error,
+    # IndexError, KeyError, ZeroDivisionError...) is an unreadable image too
+    except (MemoryError, RecursionError):
+        raise
+    except Exception:  # noqa: BLE001
         return None
+
+
+def _open_hashed(item: tuple[Any, str], decode: int = DECODE_VERSION):
+    """``(path, key)``: the image decoded from the very bytes ``key`` hashes, or None (as
+    :func:`_open`) when the file can't be read or has changed since it was hashed, so
+    features are never cached under another file's key."""
+    import hashlib
+    import io
+
+    path, key = item
+    try:
+        data = Path(path).read_bytes()
+    except (OSError, ValueError, TypeError):
+        return None
+    if hashlib.sha1(data).hexdigest() != key:
+        return None  # replaced mid-run: NaN now (not cached), encoded afresh next time
+    return _open(io.BytesIO(data), decode)
+
+
+# A training run transforms the same thumbnails many times (splits, augmented copies, the blend
+# choice, the refit, every tuning trial): decoding each again was over 40% of a training run.
+# Statistics are remembered per file, keyed by path, modification time and size, so an edited
+# or replaced file is read again.
+_STATS_MEMO: dict[tuple, np.ndarray | None] = {}
+_STATS_MEMO_MAX = 200_000
+
+
+def _cached_stats(path: Any, decode: int = DECODE_VERSION) -> np.ndarray | None:
+    """:func:`image_stats` of the image at ``path`` (None if unreadable), remembered."""
+    from .cache import in_request, no_path
+
+    if no_path(path):
+        return None
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError, TypeError):
+        return None
+    key = (str(path), st.st_mtime_ns, st.st_size, decode)
+    try:
+        return _STATS_MEMO[key]
+    except KeyError:
+        pass
+    img = _open(path, decode)
+    stats = None if img is None else image_stats(img)
+    # a failure isn't remembered: it may pass (too many open files under load), and a file
+    # that stays unreadable is cheap to try again
+    if in_request() or stats is None:  # an upload's temporary file: never asked for again
+        return stats
+    if len(_STATS_MEMO) >= _STATS_MEMO_MAX:
+        _STATS_MEMO.clear()
+    _STATS_MEMO[key] = stats
+    return stats  # not re-read from the memo: another API thread may clear it meanwhile
 
 
 def image_stats(img) -> np.ndarray:
@@ -129,9 +298,11 @@ def face_stats(img) -> np.ndarray:
     import cv2
 
     rgb = np.asarray(img)
-    scale = 320 / max(rgb.shape[1], 1)
+    # by the longer side: a 256 x 65536 upload scaled by its width alone was scanned whole
+    scale = 320 / max(rgb.shape[0], rgb.shape[1], 1)
     if scale < 1:
-        rgb = cv2.resize(rgb, (320, max(1, int(rgb.shape[0] * scale))))
+        rgb = cv2.resize(rgb, (max(1, int(rgb.shape[1] * scale)),
+                               max(1, int(rgb.shape[0] * scale))))  # fmt: skip
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     side = max(12, int(min(gray.shape) * 0.08))
     found = _detector().detectMultiScale(gray, 1.1, 5, minSize=(side, side))
@@ -157,6 +328,7 @@ class ImageStatsEncoder:
                 "pip install 'ytviews[faces]'"
             )
         self.faces = faces
+        self.decode = DECODE_VERSION  # models saved before this have none: version 1
 
     @property
     def kind(self) -> str:
@@ -173,10 +345,11 @@ class ImageStatsEncoder:
         out = np.zeros((len(paths), self.output_dim), dtype=np.float32)
         missing = np.ones(len(paths), dtype=bool)
         present: list[int] = []
+        decode = getattr(self, "decode", 1)
         for i, p in enumerate(paths):
-            img = _open(p)
-            if img is not None:
-                out[i, :STATS_DIM] = image_stats(img)
+            stats = _cached_stats(p, decode)
+            if stats is not None:
+                out[i, :STATS_DIM] = stats
                 missing[i] = False
                 present.append(i)
         if getattr(self, "faces", False) and present:
@@ -187,12 +360,44 @@ class ImageStatsEncoder:
                 )
             from .cache import cached_encode, file_key
 
-            keys = [file_key(paths[i]) or f"unreadable:{i}" for i in present]
-            out[present, STATS_DIM:] = cached_encode(
-                FACE_CACHE_NAMESPACE, keys, [paths[i] for i in present],
-                lambda batch: np.stack([face_stats(_open(p)) for p in batch]), FACE_DIM,
-            )  # fmt: skip
+            # A file that vanished since its statistics were remembered (re-downloaded mid-run)
+            # has no key: count it as missing rather than caching faces under a made-up key.
+            keys = {i: file_key(paths[i]) for i in present}
+            gone = [i for i, k in keys.items() if k is None]
+            out[gone] = 0.0
+            missing[gone] = True
+            present = [i for i in present if keys[i] is not None]
+
+            def encode(batch: list[Any]) -> np.ndarray:
+                # an image that can't be decoded now (replaced by a truncated download since
+                # its statistics were read) is NaN, as in CLIP: never cached as "no faces"
+                # one image decoded at a time: a cold cache is the whole dataset
+                return np.stack([
+                    face_stats(img) if img is not None else np.full(FACE_DIM, np.nan, np.float32)
+                    for img in (_open_hashed(item, decode) for item in batch)
+                ])  # fmt: skip
+
+            if present:
+                faces = cached_encode(
+                    _namespace(FACE_CACHE_NAMESPACE, decode), [keys[i] for i in present],
+                    [(paths[i], keys[i]) for i in present], encode, FACE_DIM,
+                )  # fmt: skip
+                bad = ~np.isfinite(faces).all(axis=1)
+                faces[bad] = 0.0
+                out[present, STATS_DIM:] = faces
+                unreadable = [i for i, b in zip(present, bad, strict=True) if b]
+                out[unreadable] = 0.0
+                missing[unreadable] = True
         return out, missing
+
+
+CLIP_CHUNK = 64  # thumbnails decoded and encoded at a time
+
+
+def _namespace(name: str, decode: int) -> str:
+    """The embedding-cache namespace: vectors of images decoded another way are another
+    model's (version 1 keeps the names caches already have)."""
+    return name if decode < 2 else f"{name}@decode{decode}"
 
 
 class ClipImageEncoder:
@@ -201,6 +406,7 @@ class ClipImageEncoder:
     def __init__(self, model_name: str = DEFAULT_CLIP_MODEL) -> None:
         self.model_name = model_name
         self._dim: int | None = None
+        self.decode = DECODE_VERSION  # models saved before this have none: version 1
 
     def _model(self) -> Any:
         if self.model_name not in _MODEL_CACHE:
@@ -212,7 +418,14 @@ class ClipImageEncoder:
     @property
     def output_dim(self) -> int:
         if self._dim is None:
-            self._dim = int(self._model().get_sentence_embedding_dimension())
+            model = self._model()
+            dim = model.get_sentence_embedding_dimension()
+            if dim is None:  # CLIP models don't report it in some sentence-transformers versions
+                from PIL import Image
+
+                blank = Image.new("RGB", (32, 32))
+                dim = np.asarray(model.encode([blank], show_progress_bar=False)).shape[-1]
+            self._dim = int(dim)
         return self._dim
 
     def fit(self, paths: Sequence[Any]) -> ClipImageEncoder:
@@ -228,21 +441,38 @@ class ClipImageEncoder:
         keys = [file_key(p) for p in paths]
         idx = [i for i, k in enumerate(keys) if k is not None]
 
+        decode = getattr(self, "decode", 1)
+
+        def embed(images: list[Any]) -> np.ndarray:
+            from .text import ENCODE_LOCK  # shared models, one thread at a time (see there)
+
+            with ENCODE_LOCK:
+                return np.asarray(self._model().encode(
+                    images, batch_size=32, normalize_embeddings=True, show_progress_bar=False,
+                ))  # fmt: skip
+
         def encode(batch: list[Any]) -> np.ndarray:
-            images = [_open(p) for p in batch]
             rows = np.full((len(batch), self.output_dim), np.nan, dtype=np.float32)
-            ok = [j for j, img in enumerate(images) if img is not None]  # NaN = unreadable
-            if ok:
-                rows[ok] = self._model().encode(
-                    [images[j] for j in ok], batch_size=32, normalize_embeddings=True,
-                    show_progress_bar=False,
-                )  # fmt: skip
+            # in chunks: a cold cache is every thumbnail, too many to hold decoded at once
+            for start in range(0, len(batch), CLIP_CHUNK):
+                images = [_open_hashed(item, decode) for item in batch[start : start + CLIP_CHUNK]]
+                ok = [j for j, img in enumerate(images) if img is not None]  # NaN = unreadable
+                if not ok:
+                    continue
+                try:
+                    rows[[start + j for j in ok]] = embed([images[j] for j in ok])
+                except Exception:  # noqa: BLE001 - one odd image: find it, the rest still count
+                    for j in ok:
+                        try:
+                            rows[start + j] = embed([images[j]])[0]
+                        except Exception as exc:  # noqa: BLE001
+                            log.warning("CLIP could not encode a thumbnail (%s)", exc)
             return rows
 
         if idx:
             emb = cached_encode(
-                self.model_name, [keys[i] for i in idx], [paths[i] for i in idx], encode,
-                self.output_dim,
+                _namespace(self.model_name, decode), [keys[i] for i in idx],
+                [(paths[i], keys[i]) for i in idx], encode, self.output_dim,
             )  # fmt: skip
             good = np.isfinite(emb).all(axis=1)
             rows = np.asarray(idx)

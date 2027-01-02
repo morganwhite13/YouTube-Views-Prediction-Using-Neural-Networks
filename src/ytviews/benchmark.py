@@ -48,10 +48,17 @@ def collect_dataset(
     try:
         total += collect_channels(client, store, DEFAULT_SEED_CHANNELS, skip_fresh_days=1.0,
                                   max_videos_per_channel=videos_per_channel, **filters)  # fmt: skip
-        total += collect_trending(client, store, regions=list(regions),
+        total += collect_trending(client, store, regions=list(regions), skip_fresh_days=1.0,
                                   max_videos_per_channel=videos_per_channel, **filters)  # fmt: skip
     except QuotaExceeded as exc:
         log(f"Stopped collecting: {exc}")
+    except Exception as exc:  # noqa: BLE001 - API or network error, after the client's retries
+        # Keep what's stored and carry on to enrichment and training, with a hint; a wrong
+        # --region (e.g. UK instead of GB) is the usual 400.
+        log(
+            f"Stopped collecting after an API error ({type(exc).__name__}: {exc}). What was "
+            "collected is kept; check --region codes (ISO, e.g. GB) and run again later."
+        )
     return total
 
 
@@ -60,12 +67,16 @@ def enrich(store: Any, db: Path, log: Callable[[str], None] = print) -> None:
     from .collect import detect_shorts, download_thumbnails
     from .images import thumbnail_dir_for
 
+    # Separate steps: youtube.com blocked doesn't stop thumbnails from i.ytimg.com
     try:
         log(f"Shorts check: {detect_shorts(store)}")
+    except OSError as exc:
+        log(f"Skipped the Shorts check ({exc}); Shorts are guessed from their length")
+    try:
         ok, failed = download_thumbnails(store, thumbnail_dir_for(db))
         log(f"Thumbnails: {ok} new, {failed} failed")
     except OSError as exc:
-        log(f"Skipped Shorts/thumbnails ({exc}); the model works without them")
+        log(f"Skipped thumbnails ({exc}); the model works without them")
 
 
 def _table(metrics: dict[str, dict[str, float]]) -> list[str]:
@@ -128,13 +139,23 @@ def run_benchmark(
     """Train one model per split into ``out_dir/<split>`` and write ``REAL_RESULTS.md``."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    metas = {}
+    metas, skipped = {}, {}
     for split in splits:
         log(f"\n== Training with the {split} split")
-        metas[split] = run_experiment(
-            df, out_dir / split, split=split, text_encoder=text_encoder,
-            image_encoder=image_encoder, config=config, log=log,
-        )  # fmt: skip
+        try:
+            metas[split] = run_experiment(
+                df, out_dir / split, split=split, text_encoder=text_encoder,
+                image_encoder=image_encoder, config=config, log=log,
+            )  # fmt: skip
+        except ValueError as exc:  # e.g. a channel split with too few channels: keep the rest
+            log(f"skipped the {split} split: {exc}")
+            skipped[split] = str(exc)
+    if not metas:
+        raise ValueError("no split could be trained: " + "; ".join(skipped.values()))
+    text = render_results(dataset_summary(df), metas)
+    if skipped:
+        text += "\n" + "\n".join(f"- The {s} split was skipped: {why}"
+                                 for s, why in skipped.items()) + "\n"  # fmt: skip
     path = out_dir / "REAL_RESULTS.md"
-    path.write_text(render_results(dataset_summary(df), metas))
+    path.write_text(text, encoding="utf-8")
     return path

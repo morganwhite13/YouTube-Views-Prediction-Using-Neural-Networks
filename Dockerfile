@@ -17,6 +17,7 @@ RUN pip install torch --index-url https://download.pytorch.org/whl/cpu || pip in
 COPY pyproject.toml README.md ./
 COPY src ./src
 COPY app ./app
+COPY .streamlit ./.streamlit
 RUN pip install ".[api,app,youtube,gbm,faces]"
 
 EXPOSE 8000 8501

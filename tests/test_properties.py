@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import os
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, available_timezones
 
+import numpy as np
 import pytest
 
 hypothesis = pytest.importorskip("hypothesis")
 from hypothesis import HealthCheck, given, settings  # noqa: E402
 from hypothesis import strategies as st  # noqa: E402
 
+from ytviews.intervals import widen  # noqa: E402
 from ytviews.predictor import Predictor, VideoInput  # noqa: E402
 
 # More examples locally with YTVIEWS_PROPERTY_EXAMPLES=500 (CI keeps it quick).
@@ -75,7 +78,13 @@ def test_predicted_views_never_fall_as_a_video_ages(predictor, video, ages):
 @SETTINGS
 @given(video=videos)
 def test_video_json_round_trips(video):
-    assert VideoInput.from_json(video.to_json()) == video
+    back = VideoInput.from_json(video.to_json())
+    # same instant: a local time in a DST gap (03:00 the night clocks jump) compares unequal
+    # to that instant in any other zone (PEP 495), though the offset kept is the right one
+    if video.published_at is not None:
+        assert back.published_at.timestamp() == video.published_at.timestamp()
+        back = dataclasses.replace(back, published_at=video.published_at)
+    assert back == video
 
 
 @settings(max_examples=max(EXAMPLES // 3, 5), deadline=None,
@@ -134,3 +143,77 @@ def _client(path, test_client, create_app):
     if path not in _clients:
         _clients[path] = test_client(create_app(path))
     return _clients[path]
+
+
+@SETTINGS
+@given(
+    video=videos,
+    observed=st.floats(0, 1e9, allow_nan=False),
+    age=st.floats(1 / 24, 400, allow_nan=False),
+)
+def test_live_forecasts_are_ordered_and_never_below_what_is_seen(predictor, video, observed, age):
+    published = video.published_at
+    if published is not None:
+        published = published if published.tzinfo else published.replace(tzinfo=timezone.utc)
+        if published >= video._now():  # views on a video not out yet: refused, not scored
+            with pytest.raises(ValueError, match="not in the past"):
+                predictor.track(video, observed, age)
+            return
+        if published + timedelta(days=age) > video._now() + timedelta(hours=1):
+            # views older than the video (round 130): refused too. Which examples these are
+            # depends on today's date, so they are checked here rather than drawn around.
+            with pytest.raises(ValueError, match="older than the video"):
+                predictor.track(video, observed, age)
+            return
+    nc = predictor.track(video, observed, age)
+    f = nc.forecast
+    assert (f["days"] > age).all() or len(f) == 1
+    for col in ("low", "median", "high"):
+        assert f[col].map(math.isfinite).all() and (f[col] >= observed).all()
+        assert f[col].is_monotonic_increasing
+    assert (f["low"] <= f["median"] * (1 + 1e-9)).all()
+    assert (f["median"] <= f["high"] * (1 + 1e-9)).all()
+
+
+@settings(max_examples=max(EXAMPLES // 4, 5), deadline=None,
+          suppress_health_check=[HealthCheck.function_scoped_fixture])  # fmt: skip
+@given(video=videos)
+def test_explanations_add_up_to_the_prediction(predictor, video):
+    ex = predictor.explain(video)
+    total = math.log1p(ex.predicted_views) - math.log1p(ex.baseline_views)
+    assert math.isclose(float(ex.effects["log_effect"].sum()), total, abs_tol=1e-6)
+
+
+@settings(max_examples=max(EXAMPLES // 8, 3), deadline=None,
+          suppress_health_check=[HealthCheck.function_scoped_fixture])  # fmt: skip
+@given(
+    n=st.integers(1, 4),
+    min_gap=st.integers(1, 3),
+    days=st.integers(1, 10),
+    tz=st.sampled_from(["UTC", "America/New_York", "Asia/Kathmandu", "Australia/Lord_Howe"]),
+)
+def test_calendars_place_every_video_once_with_the_minimum_gap(predictor, n, min_gap, days, tz):
+    from ytviews.planner import calendar
+
+    vids = [VideoInput(title=f"Video {i}", subscribers=1000 * (i + 1)) for i in range(n)]
+    plan = calendar(predictor, vids, timezone_name=tz, days=days, min_gap_days=min_gap,
+                    start=datetime(2030, 3, 1, tzinfo=timezone.utc))  # fmt: skip
+    assert sorted(plan["title"]) == sorted(v.title for v in vids)
+    local = plan["published_at"].map(lambda t: t.date().toordinal()).to_numpy()
+    assert (local[1:] - local[:-1] >= min_gap).all()
+    assert plan["published_at"].is_monotonic_increasing
+
+
+@given(
+    st.lists(st.floats(-20, 20), min_size=3, max_size=7).map(sorted),
+    st.floats(-10, 10),
+    st.data(),
+)
+def test_widen_keeps_any_range_ordered_with_the_median_fixed(row, offset, data):
+    m = data.draw(st.integers(1, len(row) - 2))  # the median is never an outer column
+    q = np.array([row])
+    out = widen(q.copy(), m, offset)
+    assert (np.diff(out, axis=1) >= 0).all()
+    assert out[0, m] == q[0, m]
+    if offset >= 0:  # widening never narrows, and moves the outer two by exactly the offset
+        assert np.isclose(out[0, 0], q[0, 0] - offset) and np.isclose(out[0, -1], q[0, -1] + offset)

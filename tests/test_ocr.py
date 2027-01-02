@@ -26,7 +26,8 @@ def test_reads_thumbnail_text_and_caches_it(tmp_path, monkeypatch):
     path = _thumb(tmp_path / "a.jpg", "I QUIT")
     read = read_thumbnail(path)
     assert "QUIT" in read["text"].upper() and 0.02 < read["area"] < 0.5
-    assert len(list((tmp_path / "cache" / "ocr").glob("*.json"))) == 1
+    # under the settings' version, so a change of settings reads the images again
+    assert len(list((tmp_path / "cache" / "ocr").glob("v2-*/*.json"))) == 1
     assert read_thumbnail(tmp_path / "missing.jpg") is None
 
 
@@ -66,3 +67,20 @@ def test_an_unreadable_image_is_skipped_not_fatal(tmp_path, monkeypatch):
     assert read_thumbnail(path) is None
     emb, missing = make_image_encoder("stats+ocr").transform([str(path)], ["t"])
     assert missing.tolist() == [True] and (emb == 0).all()
+
+
+def test_a_thin_banner_and_missing_paths_do_not_crash(tmp_path, monkeypatch):
+    import pandas as pd
+
+    monkeypatch.setenv("YTVIEWS_CACHE", "0")
+    banner = tmp_path / "banner.png"
+    Image.new("RGB", (3000, 2), (255, 255, 255)).save(banner)  # resized height rounds to 0
+    out = ocr_features([str(banner), pd.NA, None, float("nan")], ["a", "b", "c", "d"])
+    assert out.shape == (4, OCR_DIM) and not out[1:].any()
+
+
+def test_words_in_any_script_count():
+    from ytviews.ocr import words
+
+    assert words("ÉTÉ à Paris") == ["été", "à", "paris"]
+    assert words("日本語 2024") == ["日本語", "2024"] and words("__ ' _") == []

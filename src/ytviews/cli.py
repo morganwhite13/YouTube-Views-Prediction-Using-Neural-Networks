@@ -5,10 +5,11 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import math
 import shutil
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import numpy as np
 import typer
@@ -65,9 +66,11 @@ def collect(
     category: Annotated[
         str | None, typer.Option(help="Restrict trending/search to a category.")
     ] = None,
-    videos_per_channel: int = 50,
+    videos_per_channel: Annotated[int, typer.Option(min=1)] = 50,
     language: Annotated[str, typer.Option(help="Keep videos in this language ('' = any).")] = "en",
-    quota_budget: Annotated[int, typer.Option(help="Stop before using this many units.")] = 9000,
+    quota_budget: Annotated[
+        int, typer.Option(min=1, help="Stop before using this many units.")
+    ] = 9000,
     skip_fresh_days: Annotated[
         float, typer.Option(help="Skip channels collected less than this many days ago.")
     ] = 1.0,
@@ -81,17 +84,23 @@ def collect(
         collect_trending,
     )
     from .store import VideoStore
-    from .youtube import QuotaExceeded
+    from .youtube import QuotaExceeded, is_api_failure
 
     channels = list(channel or []) + (DEFAULT_SEED_CHANNELS if seed_channels else [])
     if not (channels or trending or query):
         raise typer.BadParameter(
             "choose at least one of --channel, --seed-channels, --trending, --query"
         )
+    if region and not trending:
+        raise typer.BadParameter("--region only applies to --trending")
+    if category and not (trending or query):
+        raise typer.BadParameter("--category only applies to --trending and --query")
     client = _client(quota_budget)
     filters = {"language": language or None, "progress": typer.echo}
     total = 0
+    failed = None
     with VideoStore(db) as store:
+        before = store.counts()["snapshots"]
         try:
             if channels:
                 total += collect_channels(
@@ -109,6 +118,7 @@ def collect(
                     regions=region or ["US"],
                     category_ids=[category],
                     max_videos_per_channel=videos_per_channel,
+                    skip_fresh_days=skip_fresh_days,
                     **filters,
                 )
             if query:
@@ -118,14 +128,24 @@ def collect(
                     query,
                     category_id=category,
                     max_videos_per_channel=videos_per_channel,
+                    skip_fresh_days=skip_fresh_days,
                     **filters,
                 )
         except QuotaExceeded as exc:
             typer.secho(f"Stopped early: {exc}", fg="yellow")
+        except Exception as exc:  # a bad key or no network: say so, keep what was stored
+            if not is_api_failure(exc):
+                raise
+            failed = exc
         counts = store.counts()
+    # counted from the store: a run cut short still stored the videos it fetched
+    total = counts["snapshots"] - before
     typer.echo(
         f"Stored {total} video snapshots using {client.quota_used} quota units. DB: {counts}"
     )
+    if failed is not None:
+        typer.secho(f"Stopped: couldn't reach the YouTube API ({failed})", fg="red", err=True)
+        raise typer.Exit(1)
 
 
 @app.command()
@@ -136,11 +156,25 @@ def refresh(
     """Re-fetch stats for all stored videos (adds a snapshot; builds growth curves)."""
     from .collect import refresh as do_refresh
     from .store import VideoStore
+    from .youtube import QuotaExceeded, is_api_failure
 
     client = _client(quota_budget)
+    failed = None
     with VideoStore(db) as store:
-        n = do_refresh(client, store)
-        typer.echo(f"Refreshed {n} videos using {client.quota_used} quota units. {store.counts()}")
+        try:
+            n = do_refresh(client, store)
+            typer.echo(f"Refreshed {n} videos using {client.quota_used} quota units.")
+        except QuotaExceeded as exc:
+            typer.secho(f"Stopped early: {exc} Kept what was fetched.", fg="yellow")
+        except Exception as exc:  # a bad key or no network
+            if not is_api_failure(exc):
+                raise
+            failed = exc
+        typer.echo(str(store.counts()))
+    if failed is not None:
+        typer.secho(f"Stopped: couldn't reach the YouTube API ({failed}). Kept what was "
+                    "fetched.", fg="red", err=True)  # fmt: skip
+        raise typer.Exit(1)
 
 
 @app.command("import-legacy")
@@ -155,6 +189,17 @@ def import_legacy(
     """Import JSON datasets produced by the original projectFinal.py."""
     from .store import VideoStore
 
+    if fetched_at is not None:
+        try:
+            when = datetime.fromisoformat(fetched_at.replace("Z", "+00:00"))
+        except ValueError:
+            raise typer.BadParameter(
+                f"--fetched-at {fetched_at!r} is not an ISO date, e.g. 2021-03-04 or "
+                "2021-03-04T12:00:00+00:00"
+            ) from None
+        when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+        fetched_at = when.astimezone(timezone.utc).isoformat()
+
     with VideoStore(db) as store:
         for f in files:
             n = store.import_legacy_json(f, fetched_at=fetched_at)
@@ -167,19 +212,59 @@ def import_legacy(
             )
 
 
+def _is_synthetic_db(db: Path) -> bool:
+    import sqlite3
+
+    try:
+        with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:
+            rows = conn.execute("SELECT channel_id FROM channels LIMIT 50").fetchall()
+    except sqlite3.Error:
+        return False  # not a database we know: not ours to delete
+    return all(str(c).startswith("UCsynthetic") for (c,) in rows)
+
+
 @app.command()
 def synth(
     db: DbOpt = settings.data_dir / "synthetic.db",
     channels: int = 120,
     snapshots: int = 2,
     seed: int = 0,
+    overwrite: Annotated[
+        bool, typer.Option(help="Replace an existing database that isn't synthetic.")
+    ] = False,
+    now: Annotated[
+        str | None,
+        typer.Option(
+            help="Generate as of this time (ISO 8601, e.g. 2026-12-30T09:45:00Z) instead of now: "
+            "the data is dated relative to it, so a fixed time gives the same dataset on any day."
+        ),
+    ] = None,
 ) -> None:
     """Generate a synthetic dataset (no API key needed)."""
     from .synthetic import write_synthetic_db
 
+    when = None
+    if now is not None:
+        import pandas as pd
+
+        try:
+            ts = pd.Timestamp(now)
+        except ValueError as exc:
+            raise typer.BadParameter(f"--now: not a date and time: {now!r}") from exc
+        if pd.isna(ts):
+            raise typer.BadParameter(f"--now: not a date and time: {now!r}")
+        when = (
+            ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC")
+        ).to_pydatetime()
+
     if db.exists():
+        if not overwrite and not _is_synthetic_db(db):
+            raise typer.BadParameter(
+                f"{db} holds collected (not synthetic) data; choose another --db, or pass "
+                "--overwrite to replace it"
+            )
         db.unlink()
-    counts = write_synthetic_db(db, n_channels=channels, snapshots=snapshots, seed=seed)
+    counts = write_synthetic_db(db, n_channels=channels, snapshots=snapshots, seed=seed, now=when)
     typer.echo(f"Wrote synthetic dataset to {db}: {counts}")
 
 
@@ -209,7 +294,10 @@ def thumbnails(
 
     folder = thumbnail_dir_for(db)
     with VideoStore(db) as store:
-        ok, failed = download_thumbnails(store, folder, workers=workers, overwrite=overwrite)
+        try:
+            ok, failed = download_thumbnails(store, folder, workers=workers, overwrite=overwrite)
+        except OSError as exc:
+            raise typer.BadParameter(f"{exc}; check your connection and try again") from None
     typer.echo(f"Downloaded {ok} thumbnails to {folder} ({failed} failed)")
 
 
@@ -224,7 +312,10 @@ def shorts(
     from .store import VideoStore
 
     with VideoStore(db) as store:
-        counts = detect_shorts(store, workers=workers, recheck=recheck)
+        try:
+            counts = detect_shorts(store, workers=workers, recheck=recheck)
+        except OSError as exc:  # what was checked before that is saved
+            raise typer.BadParameter(f"{exc}; check your connection and try again") from None
     typer.echo(
         f"{counts['shorts']} Shorts, {counts['not_shorts']} regular videos, "
         f"{counts['unknown']} could not be checked (those fall back to the length rule)"
@@ -243,10 +334,15 @@ def export(
     """Export the collected dataset for analysis in other tools."""
     from .features import add_channel_history, numeric_frame
 
-    df = _load_training_frame(db, all_snapshots=all_snapshots)
+    # channel history needs every snapshot (earlier uploads as they were when each went up),
+    # as in training; with only the latest, it counted views gained long after publishing
+    df = _load_training_frame(db, all_snapshots=all_snapshots or features)
     if features:
         df = add_channel_history(df)
         df = df.join(numeric_frame(df).add_prefix("f_"))
+        if not all_snapshots:  # then the latest snapshot of each video, as asked
+            latest = df.groupby("video_id")["fetched_at"].transform("max")
+            df = df[df["fetched_at"] == latest].drop_duplicates("video_id").reset_index(drop=True)
     if out.suffix == ".parquet":
         try:
             df.to_parquet(out, index=False)
@@ -301,7 +397,11 @@ def train(
     ] = None,
 ) -> None:
     """Train + evaluate against baselines, then save the model and a report."""
-    from .pipeline import run_experiment
+    from .pipeline import TARGETS, run_experiment
+
+    _check_split(split)
+    if target not in TARGETS:
+        raise typer.BadParameter(f"--target must be one of {', '.join(TARGETS)}")
     from .train import TrainConfig
 
     logging.basicConfig(level=logging.WARNING)
@@ -313,17 +413,31 @@ def train(
         from .tune import load_config
 
         cfg = load_config(config)
-        tuned = json.loads(config.read_text()).get("tuned_with", {})
-        if tuned and (tuned.get("split") != split or tuned.get("test_size") != test_size):
-            typer.secho(
-                f"Warning: {config} was tuned with split={tuned.get('split')}, test_size="
-                f"{tuned.get('test_size')}; training with split={split}, test_size={test_size} "
-                "may test on rows the tuning was scored on.",
-                fg="yellow",
-            )
     # flags given on the command line win over the config file; unset ones keep its values
     overrides = {"ensemble": ensemble, "epochs": epochs, "hidden": hidden, "seed": seed}
     cfg = dataclasses.replace(cfg, **{k: v for k, v in overrides.items() if v is not None})
+    tuned: dict = {}
+    if config is not None:
+        from .tune import test_from, test_tied, tuned_mismatch
+
+        tuned = json.loads(config.read_text(encoding="utf-8")).get("tuned_with", {})
+        # the seed draws a channel / random split (time ignores it); so does the data
+        now = {"split": split, "test_size": test_size, "target": target,
+               "all_snapshots": all_snapshots, "split_seed": cfg.seed,
+               "videos": int(df["video_id"].nunique()),
+               "test_from": test_from(df, split, test_size, cfg.seed),
+               "test_tied": test_tied(df, split, test_size, cfg.seed),
+               "text_encoder": encoder, "image_encoder": image_encoder}  # fmt: skip
+        said = tuned_mismatch(tuned, now)
+        if said:
+            enc_only = all(k.split("=")[0] in ("text_encoder", "image_encoder")
+                           for k in said.split(", "))  # fmt: skip
+            typer.secho(
+                f"Warning: {config} was tuned with {said}; "
+                + ("its settings were chosen for other input features." if enc_only else
+                   "this training may test on rows the tuning was scored on."),
+                fg="yellow",
+            )  # fmt: skip
     meta = run_experiment(
         df,
         out,
@@ -336,9 +450,10 @@ def train(
         refit=refit,
         target=target,
         log=typer.echo,
+        tuned_with=tuned or None,
     )
     typer.echo("")
-    typer.echo((out / "report.md").read_text())
+    typer.echo((out / "report.md").read_text(encoding="utf-8"))
     typer.echo(f"Model saved to {out} ({meta['elapsed_s']}s)")
 
 
@@ -372,6 +487,49 @@ def _channel_context(channel_id: str, n_recent: int = 10) -> dict:
     }
 
 
+def _check_split(split: str) -> None:
+    from .evaluate import SPLITS
+
+    if split not in SPLITS:
+        raise typer.BadParameter(f"--split must be one of {', '.join(SPLITS)}")
+
+
+def _check_images(paths) -> None:
+    """Refuse a thumbnail that can't be read: it would quietly be scored as having none."""
+    from .images import _open as load_image
+
+    for path in paths:
+        if not Path(path).exists():
+            raise typer.BadParameter(f"thumbnail {path} does not exist")
+        if load_image(path) is None:
+            raise typer.BadParameter(f"{path} is not a readable image")
+
+
+def _check_count(name: str, value: float | None, *, positive: bool = False) -> None:
+    """A finite, non-negative number (positive: above 0), or a clear error rather than a
+    traceback or a NaN prediction (``--days inf``, ``--duration -1``)."""
+    if value is None:
+        return
+    if not math.isfinite(value) or value < 0 or (positive and value <= 0):
+        need = "a positive" if positive else "a non-negative"
+        raise typer.BadParameter(f"{name} must be {need} number, not {value:g}")
+
+
+def _json(out: Any) -> str:
+    """Strict JSON: NaN and infinities as null (jq and JSON.parse reject bare NaN)."""
+
+    def clean(x: Any) -> Any:
+        if isinstance(x, dict):
+            return {k: clean(v) for k, v in x.items()}
+        if isinstance(x, list | tuple):
+            return [clean(v) for v in x]
+        if isinstance(x, float) and not math.isfinite(x):
+            return None
+        return x
+
+    return json.dumps(clean(out), indent=2, allow_nan=False, default=str)
+
+
 def _video_input(
     title: str,
     *,
@@ -387,13 +545,28 @@ def _video_input(
 ):
     from .predictor import VideoInput
 
+    _check_count("--subscribers", subscribers)
+    _check_count("--duration", duration)
+    _check_count("--days", days, positive=True)
+    if days > 36_500:  # a century: further out than any date can be added to
+        raise typer.BadParameter("--days must be at most 36500")
     ctx = _channel_context(channel_id) if channel_id else {}
     if subscribers is not None:
         ctx["subscribers"] = subscribers
     if recent_views:
-        ctx["recent_video_views"] = [float(x) for x in recent_views.split(",") if x.strip()]
-    if thumbnail is not None and not thumbnail.exists():
-        raise typer.BadParameter(f"thumbnail {thumbnail} does not exist")
+        try:
+            ctx["recent_video_views"] = [float(x) for x in recent_views.split(",") if x.strip()]
+            for x in ctx["recent_video_views"]:
+                _check_count("--recent-views", x)
+        except ValueError:
+            raise typer.BadParameter(
+                "--recent-views must be comma-separated numbers, e.g. 1200,3400"
+            ) from None
+        # the channel's upload ages (from --channel-id) belong to its own list, not to these
+        ctx.pop("recent_video_age_days", None)
+        ctx.pop("days_since_last_upload", None)
+    if thumbnail is not None:
+        _check_images([thumbnail])
     return VideoInput(
         title=title,
         description=description,
@@ -450,7 +623,7 @@ def predict(
     traj = p.trajectory(video)
     if as_json:
         out = {"prediction": pred.as_dict(), "trajectory": traj.to_dict(orient="records")}
-        typer.echo(json.dumps(out, indent=2))
+        typer.echo(_json(out))
         return
     typer.echo(f'"{title}" after {days:g} days:')
     typer.secho(f"  ~{_fmt(pred.median)} {p.target}", bold=True)
@@ -513,9 +686,17 @@ def explain(
         thumbnail=thumbnail,
     )  # fmt: skip
     ex = p.explain(video)
-    typer.echo(f"An average video after {days:g} days: ~{_fmt(ex.baseline_views)} {p.target}")
+    typer.echo(
+        f"A video with average inputs after {days:g} days: ~{_fmt(ex.baseline_views)} {p.target}"
+    )
     for r in ex.effects.itertuples():
-        bar = ("+" if r.log_effect > 0 else "-") * min(20, max(1, round(abs(r.log_effect) * 8)))
+        if not getattr(r, "given", True):
+            typer.echo(f"  {r.group:<18} not given")
+            continue
+        if not math.isfinite(r.log_effect):
+            continue  # no bar for an effect that couldn't be computed
+        sign = "+" if r.log_effect > 0 else "-" if r.log_effect < 0 else "="  # 0: neither
+        bar = sign * min(20, max(1, round(abs(r.log_effect) * 8)))
         typer.echo(f"  {r.group:<18} x{r.factor:<6.2f} {bar}")
     typer.secho(f"This video: ~{_fmt(ex.predicted_views)} {p.target}", bold=True)
 
@@ -558,18 +739,17 @@ def suggest(
 
 def _stored_video(db: Path, video_id: str):
     """(VideoInput, views, hours) from a stored video's latest snapshot."""
-    from .channel_report import _video_from_row
+    from .channel_report import _video_from_row, channel_at_publish
 
     df = _load_training_frame(db)
     rows = df[df["video_id"] == video_id].sort_values("fetched_at")
     if rows.empty:
         raise typer.BadParameter(f"video {video_id} is not in {db}")
     row = rows.iloc[-1]
-    channel = df[df["channel_id"] == row["channel_id"]].sort_values("fetched_at")
-    earlier = channel.drop_duplicates("video_id", keep="last")
-    earlier = earlier[earlier["published_at"] < row["published_at"]]
+    channel = df[df["channel_id"] == row["channel_id"]]
+    earlier = channel[channel["published_at"] < row["published_at"]]  # every snapshot
     hours = (row["fetched_at"] - row["published_at"]).total_seconds() / 3600
-    return _video_from_row(row, earlier), float(row["views"]), hours
+    return _video_from_row(row, earlier, channel_at_publish(channel)), float(row["views"]), hours
 
 
 @app.command()
@@ -609,9 +789,18 @@ def track(
             duration=duration, channel_id=channel_id, recent_views=recent_views,
             thumbnail=thumbnail,
         )  # fmt: skip
+        if (
+            math.isfinite(hours) and hours > 0
+        ):  # it went live that long ago, not now (publish hour, count, history)
+            video.published_at = datetime.now(timezone.utc) - timedelta(hours=hours)
     if hours <= 0:
         raise typer.BadParameter("the video must have been published before it was fetched")
-    nc = p.track(video, views, hours / 24)
+    _check_count("--hours", hours, positive=True)
+    _check_count("--views", views)
+    try:
+        nc = p.track(video, views, hours / 24)
+    except ValueError as exc:  # under an hour old, or published after it was counted
+        raise typer.BadParameter(str(exc)) from exc
     pace = nc.vs_expected
     typer.echo(
         f"After {hours:.3g} hours the model expected ~{_fmt(nc.expected_views)} views; "
@@ -623,6 +812,8 @@ def track(
             "the current pace holds. Run `ytviews refresh` over time and retrain.",
             fg="yellow",
         )
+    for note in nc.notes:
+        typer.secho(f"Note: {note}", fg="yellow")
     typer.echo("\nForecast:")
     for r in nc.forecast.itertuples():
         typer.echo(f"  day {r.days:>4g}: {_fmt(r.median):>7}  ({_fmt(r.low)} - {_fmt(r.high)})")
@@ -649,14 +840,28 @@ def when(
         title, subscribers=subscribers, category=category, duration=duration, days=days,
         recent_views=recent_views,
     )  # fmt: skip
+    from dataclasses import replace
+
+    video = replace(video, as_of=video._now())  # one clock for the grid and the re-scoring
     grid = p.publish_times(video, timezone)
     best = grid.sort_values("median", ascending=False).head(top)
-    worst = grid["median"].min()
+    # ranked with the gap held fixed; shown as predict gives them, each with its own gap
+    preds = p.predict([replace(video.with_fixed_gap(t), published_at=t)
+                       for t in best["published_at"]])  # fmt: skip
     typer.echo(f"Best times to publish ({timezone}), predicted views after {days:g} days:")
-    for r in best.itertuples():
-        typer.echo(f"  {r.weekday:<9} {r.hour:02d}:00  {_fmt(r.median):>7}")
-    spread = grid["median"].max() / worst
-    typer.echo(f"Best vs worst slot: {spread:.2f}x. Small differences are within the noise.")
+    for r, pred in zip(best.itertuples(), preds, strict=True):
+        typer.echo(f"  {r.published_at:%a %d %b} {r.hour:02d}:00  {_fmt(pred.median):>7}")
+    spread = grid["median"].max() / grid["median"].min()
+    top_pred = preds[0]
+    band = (top_pred.high + 1) / (top_pred.low + 1)  # the model's p10-p90 for one video
+    typer.echo(f"Best vs worst slot: {spread:.2f}x.")
+    if spread < 1.05:
+        typer.echo("Publish time barely matters for this video: every hour is within 5%.")
+    elif spread < band**0.5:
+        typer.echo(
+            f"That is well inside the model's range for one video ({band:.1f}x from p10 to "
+            "p90): treat slots close to the best as ties."
+        )
 
 
 @app.command("compare-thumbnails")
@@ -675,6 +880,7 @@ def compare_thumbnails(
     missing = [str(t) for t in thumbnails if not t.exists()]
     if missing:
         raise typer.BadParameter(f"not found: {', '.join(missing)}")
+    _check_images(thumbnails)
     p = Predictor.load(model)
     base = _video_input(
         title, subscribers=subscribers, category=category, days=days, recent_views=recent_views
@@ -709,6 +915,7 @@ def grid(
     missing = [str(t) for t in thumbnail if not t.exists()]
     if missing:
         raise typer.BadParameter(f"not found: {', '.join(missing)}")
+    _check_images(thumbnail)
     p = Predictor.load(model)
     base = _video_input(
         title[0], subscribers=subscribers, description=description, category=category,
@@ -780,6 +987,7 @@ def plan(
     missing = [str(t) for t in alt_thumbnail or [] if not t.exists()]
     if missing:
         raise typer.BadParameter(f"not found: {', '.join(missing)}")
+    _check_images(alt_thumbnail or [])
     _check_timezone(timezone)
     p = Predictor.load(model)
     video = _video_input(
@@ -792,14 +1000,17 @@ def plan(
         timezone_name=timezone, use_llm=llm,
     )  # fmt: skip
     if html_out:
-        html_out.write_text(plan_html(result))
+        html_out.write_text(plan_html(result), encoding="utf-8")
     if record:
         from .planner import record_plan
         from .store import VideoStore
 
         with VideoStore(db) as store:
-            plan_id = record_plan(store, result, predictor=p, channel_id=channel_id,
-                                  model=str(model))  # fmt: skip
+            try:
+                plan_id = record_plan(store, result, predictor=p, channel_id=channel_id,
+                                      model=str(model))  # fmt: skip
+            except ValueError as exc:  # a likes/comments model
+                raise typer.BadParameter(str(exc)) from exc
         if not as_json:
             typer.echo(f"Recorded as plan {plan_id}; `ytviews plans --review` once it is out.")
     if as_json:
@@ -826,25 +1037,41 @@ def plan(
         typer.echo(f"\nWrote {html_out}")
 
 
+def _retrain_text_encoder(old: dict, existing: Any) -> str:
+    """The text encoder a retrain asks for. "auto" stays "auto": a model that fell back to
+    TF-IDF once (sentence-transformers unreachable on its first run) tries again rather than
+    being pinned to TF-IDF. An explicit choice is the loaded encoder's own kind (meta.json of
+    models saved before said "sbert" for the multilingual one)."""
+    if old.get("requested", {}).get("text_encoder") == "auto":
+        return "auto"
+    if existing is not None:
+        return existing.features.encoder_kind
+    return old.get("text_encoder", "auto")
+
+
 @app.command("schedule")
 def schedule_cmd(
-    csv: Annotated[Path, typer.Argument(help="Planned videos; columns = VideoInput fields.")],
+    csv: Annotated[
+        Path,
+        typer.Argument(
+            help="Planned videos; columns = VideoInput fields.", exists=True, dir_okay=False
+        ),
+    ],
     timezone: Annotated[str, typer.Option(help="IANA timezone, e.g. America/New_York.")] = "UTC",
     days: Annotated[int, typer.Option(help="Spread over at least this many days.")] = 7,
     out: Annotated[Path | None, typer.Option(help="Also write the schedule as CSV.")] = None,
     model: ModelOpt = settings.default_model_path,
 ) -> None:
     """Spread planned videos over the coming days (one per day) for the most total views."""
-    import pandas as pd
 
-    from .analysis import videos_from_frame
+    from .analysis import read_videos_csv
     from .planner import schedule
     from .predictor import Predictor
 
     _check_timezone(timezone)
     p = Predictor.load(model)
     try:
-        videos = videos_from_frame(pd.read_csv(csv))
+        videos = read_videos_csv(csv)
         plan = schedule(p, videos, timezone_name=timezone, days=days)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
@@ -861,7 +1088,12 @@ def schedule_cmd(
 
 @app.command("calendar")
 def calendar_cmd(
-    csv: Annotated[Path, typer.Argument(help="Planned videos; columns = VideoInput fields.")],
+    csv: Annotated[
+        Path,
+        typer.Argument(
+            help="Planned videos; columns = VideoInput fields.", exists=True, dir_okay=False
+        ),
+    ],
     timezone: Annotated[str, typer.Option(help="IANA timezone, e.g. America/New_York.")] = "UTC",
     days: Annotated[int, typer.Option(help="Plan over this many days.")] = 14,
     min_gap: Annotated[int, typer.Option(help="At least this many days between uploads.")] = 1,
@@ -875,7 +1107,7 @@ def calendar_cmd(
     """Plan the order, spacing and hour of several uploads for the most total views."""
     import pandas as pd
 
-    from .analysis import videos_from_frame
+    from .analysis import read_videos_csv
     from .planner import calendar
     from .predictor import Predictor
 
@@ -888,7 +1120,7 @@ def calendar_cmd(
             raise typer.BadParameter(f"--last-upload: {exc}") from exc
     p = Predictor.load(model)
     try:
-        videos = videos_from_frame(pd.read_csv(csv))
+        videos = read_videos_csv(csv)
         plan = calendar(p, videos, timezone_name=timezone, days=days, min_gap_days=min_gap,
                         last_upload=last)  # fmt: skip
     except ValueError as exc:
@@ -958,8 +1190,7 @@ def thumbnail_tips_cmd(
     from .planner import thumbnail_tips
     from .predictor import Predictor
 
-    if not thumbnail.exists():
-        raise typer.BadParameter(f"not found: {thumbnail}")
+    _check_images([thumbnail])
     p = Predictor.load(model)
     video = _video_input(
         title, subscribers=subscribers, category=category, days=days, recent_views=recent_views
@@ -1040,6 +1271,8 @@ def _review_plans(db: Path, model: Path):
         predictor = Predictor.load(model)
     except FileNotFoundError:
         predictor = None
+    if predictor is not None and predictor.target != "views":
+        predictor = None  # plans are views; those without a stored trajectory stay unscored
     try:
         with VideoStore(db) as store:
             return review_plans(predictor, store, _load_training_frame(db, all_snapshots=False))
@@ -1072,9 +1305,9 @@ def outliers(
     from .predictor import Predictor
 
     p = Predictor.load(model)
-    df = _load_training_frame(db, all_snapshots=False)
+    df = _load_training_frame(db)  # every snapshot: history as of each publish date
     try:
-        table = find_outliers(p, df, channel_id)
+        table = find_outliers(p, df, channel_id, latest_only=True)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     if csv:
@@ -1087,17 +1320,29 @@ def outliers(
                 f"{r.title[:60]}"
             )
 
+    # each video in one list only: a channel with fewer than 2 x top videos would otherwise
+    # show its misses under "beat" and its wins under "below"
     typer.echo("Beat expectations the most:")
-    show(table.head(top))
+    show(table[table["factor"] > 1].head(top))
     typer.echo("\nFell furthest below expectations:")
-    show(table.tail(top).iloc[::-1])
-    if p.meta.get("trained_on") == "all data":
-        typer.echo("\n(The model was trained on these videos, so expectations are in-sample.)")
+    show(table[table["factor"] < 1].tail(top).iloc[::-1])
+    from .competitors import _seen_in_training
+
+    latest = df.sort_values("fetched_at").drop_duplicates("video_id", keep="last")
+    channels = [channel_id] if channel_id is not None else list(latest["channel_id"].unique())
+    # every video the table can list, not each channel's newest few
+    if len(table) and _seen_in_training(p, latest, df, channels, recent=None):
+        surely = p.meta.get("trained_on") == "all data"
+        typer.echo(f"\n(The model {'was' if surely else 'may have been'} trained on these "
+                   "videos, so expectations are in-sample.)")  # fmt: skip
 
 
 @app.command()
 def batch(
-    input_csv: Annotated[Path, typer.Argument(help="CSV with a 'title' column and options.")],
+    input_csv: Annotated[
+        Path,
+        typer.Argument(help="CSV with a 'title' column and options.", exists=True, dir_okay=False),
+    ],
     out: Annotated[Path, typer.Option(help="Where to write predictions.")] = Path(
         "predictions.csv"
     ),
@@ -1111,7 +1356,15 @@ def batch(
 
     p = Predictor.load(model)
     try:
-        result = predict_table(p, pd.read_csv(input_csv, dtype={"category_id": str}))
+        # every cell as text, as read_videos_csv: "NA" is a title, ids keep leading zeros, and
+        # the output repeats the cells as they were
+        table = pd.read_csv(input_csv, dtype=str, keep_default_na=False)
+    except (pd.errors.EmptyDataError, pd.errors.ParserError, UnicodeDecodeError) as exc:
+        raise typer.BadParameter(f"can't read {input_csv} as CSV: {exc}") from exc
+    if table.empty:
+        raise typer.BadParameter(f"{input_csv} has no rows to predict")
+    try:
+        result = predict_table(p, table, base_dir=input_csv.parent)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     result.to_csv(out, index=False)
@@ -1176,14 +1429,24 @@ def doctor(
     )
     line(True if has_llm_key else None, llm_msg)
 
+    counts = None
     if db.exists():
+        import sqlite3
+
+        import pandas as pd
+
         from .images import thumbnail_dir_for
         from .nowcast import snapshot_pairs
         from .store import VideoStore
 
-        with VideoStore(db) as store:
-            counts = store.counts()
-            pairs = len(snapshot_pairs(store.load_dataset(all_snapshots=True))[0])
+        try:
+            with VideoStore(db) as store:
+                counts = store.counts()
+                pairs = len(snapshot_pairs(store.load_dataset(all_snapshots=True))[0])
+        except (sqlite3.Error, pd.errors.DatabaseError) as exc:  # pandas wraps read_sql's
+            line(False, f"database {db} can't be read ({exc}): is it a ytviews database?")
+            counts = None
+    if counts is not None:
         line(counts["videos"] >= 300 or None,
              f"database {db}: {counts['videos']} videos, {counts['channels']} channels"
              + ("" if counts["videos"] >= 300 else " (aim for 300+ before training)"))  # fmt: skip
@@ -1196,18 +1459,46 @@ def doctor(
         line(n_thumbs > 0 or None,
              f"{n_thumbs} thumbnails downloaded"
              + ("" if n_thumbs else ": run `ytviews thumbnails`"))  # fmt: skip
-    else:
+    elif not db.exists():
         line(None, f"no database at {db} yet: run `ytviews collect` (or `ytviews demo`)")
 
+    meta = None
     if (model / "meta.json").exists():
-        meta = json.loads((model / "meta.json").read_text())
+        from .predictor import model_is_outdated
+
+        try:
+            meta = json.loads((model / "meta.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:  # e.g. a save interrupted mid-write
+            meta = None
+            line(False, f"model {model}: meta.json is damaged ({exc}); retrain it with "
+                        "`ytviews train`")  # fmt: skip
+    if meta is not None:
         synthetic = meta.get("dataset", {}).get("synthetic")
+        outdated = model_is_outdated(model)
+        if outdated:
+            line(False, f"model {model} was trained by an older ytviews with different features: "
+                        "retrain it with `ytviews update` (keeps its settings)")  # fmt: skip
+        from .predictor import MODEL_FILE
+
+        if not (model / MODEL_FILE).exists():
+            line(False, f"model {model} has no {MODEL_FILE}: retrain it with `ytviews train`")
+        elif not outdated:  # actually load it: a missing extra (lightgbm...) only shows here
+            from .predictor import Predictor
+
+            try:
+                Predictor.load(model)
+            except ImportError as exc:
+                name = getattr(exc, "name", None) or exc
+                line(False, f"model {model} needs a package that isn't installed ({name})")
+            except Exception as exc:  # noqa: BLE001 - whatever stops it loading is the finding
+                line(False, f"model {model} can't be loaded: {exc}")
         line(not synthetic or None,
-             f"model {model}: trained {meta['created_at'][:10]} on "
-             f"{meta['dataset']['videos']} videos, text={meta.get('text_encoder')}, "
+             f"model {model}: trained {str(meta.get('created_at', '?'))[:10]} on "
+             f"{meta.get('dataset', {}).get('videos', '?')} videos, "
+             f"text={meta.get('text_encoder')}, "
              f"thumbnails={meta.get('image_encoder')}"
              + (" (synthetic data!)" if synthetic else ""))  # fmt: skip
-    else:
+    elif not (model / "meta.json").exists():
         line(None, f"no model at {model}: run `ytviews train`")
     if problems:
         raise typer.Exit(1)
@@ -1221,17 +1512,25 @@ def models(
 ) -> None:
     """Compare trained models side by side."""
     from .evaluate import OURS_NAME
+    from .predictor import model_is_outdated
 
     rows = []
     for meta_path in sorted(directory.glob("*/meta.json")):
-        meta = json.loads(meta_path.read_text())
+        if meta_path.parent.name.startswith("."):
+            continue  # update's working folders (.default-candidate, ...), not models
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            typer.secho(f"{meta_path.parent.name}: meta.json is damaged, skipped", fg="yellow")
+            continue
         ours = meta.get("metrics", {}).get(OURS_NAME) or meta.get("metrics", {}).get(
             "neural net (ours)", {}
         )
         gbm = meta.get("metrics", {}).get("lightgbm (all features)", {})
+        outdated = model_is_outdated(meta_path.parent)
         rows.append(
             {
-                "model": meta_path.parent.name,
+                "model": meta_path.parent.name + (" (retrain)" if outdated else ""),
                 "created": meta.get("created_at", "")[:10],
                 "videos": meta.get("dataset", {}).get("videos"),
                 "data": "synthetic" if meta.get("dataset", {}).get("synthetic") else "real",
@@ -1251,6 +1550,9 @@ def models(
     table = pd.DataFrame(rows).sort_values("MAE")
     typer.echo(table.to_string(index=False, float_format=lambda v: f"{v:.3f}"))
     typer.echo("\nMAE is on the log scale (lower is better); compare models only on the same data.")
+    if table["model"].str.endswith(" (retrain)").any():
+        typer.echo("(retrain): saved by an older ytviews with different features; it can't "
+                   "predict until retrained with `ytviews update --model <folder>`.")  # fmt: skip
 
 
 @app.command()
@@ -1269,7 +1571,9 @@ def experiments(
     if not path.exists():
         typer.echo(f"No experiment log at {path} yet; it is written by `ytviews train`.")
         return
-    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    rows = [
+        json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
+    ]
     table = pd.DataFrame(rows).tail(last)
     table["created_at"] = table["created_at"].str[:16].str.replace("T", " ")
     table["data"] = np.where(table["synthetic"], "synthetic", "real")
@@ -1338,11 +1642,17 @@ def monitor_cmd(
     from .predictor import Predictor
 
     p = Predictor.load(model)
-    result = monitor(p, _load_training_frame(db), since)
+    try:
+        result = monitor(p, _load_training_frame(db), since)
+    except ValueError as exc:  # an unreadable --since, a model that doesn't predict views
+        raise typer.BadParameter(str(exc)) from exc
     if as_json:
         typer.echo(json.dumps(summary_dict(result), indent=2, default=str))
         return
     typer.echo(f"Videos published after {result.since:%Y-%m-%d}: {result.n_videos}")
+    if result.new_channel_videos:
+        typer.echo(f"  (not scored: {result.new_channel_videos} from channels collected only "
+                   "after training, a new population rather than drift)")  # fmt: skip
     if result.live:
         live, ref = result.live, result.reference or {}
 
@@ -1416,7 +1726,7 @@ def channel_report(
 
     _check_timezone(timezone)
     p = Predictor.load(model)
-    df = _load_training_frame(db, all_snapshots=False)
+    df = _load_training_frame(db)
     try:
         path = write_channel_report(p, df, channel_id, out, timezone_name=timezone)
     except ValueError as exc:
@@ -1439,13 +1749,13 @@ def compare_channels_cmd(
 
     p = Predictor.load(model)
     try:
-        result = compare_channels(p, _load_training_frame(db, all_snapshots=False), channel_ids)
+        result = compare_channels(p, _load_training_frame(db, all_snapshots=True), channel_ids)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     text = to_markdown(result)
     typer.echo(text)
     if out:
-        out.write_text(text + "\n")
+        out.write_text(text + "\n", encoding="utf-8")
         typer.echo(f"\nWrote {out}")
 
 
@@ -1477,14 +1787,16 @@ def digest(
         typer.echo(text)
     else:
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(text)
+        out.write_text(text, encoding="utf-8")
         typer.echo(f"Wrote {out}")
 
 
 @app.command()
 def tune(
     db: DbOpt = settings.db_path,
-    trials: int = 20,
+    trials: Annotated[
+        int, typer.Option(min=1, help="Configurations to try (the first is the current one).")
+    ] = 20,
     split: Annotated[str, typer.Option(help="time | channel | random")] = "time",
     test_size: Annotated[
         float, typer.Option(help="The test share `train` will use; tuning never touches it.")
@@ -1502,15 +1814,25 @@ def tune(
     seed: int = 0,
 ) -> None:
     """Search hyperparameters on an inner validation split (the test set is never used)."""
-    from .tune import save_config
+    _check_split(split)
+    from .tune import save_config, test_from, test_tied
     from .tune import tune as run_tune
 
     df = _load_training_frame(db)
-    best, table = run_tune(
-        df, n_trials=trials, split=split, test_size=test_size, text_encoder=encoder,
-        image_encoder=image_encoder, seed=seed, log=typer.echo,
-    )  # fmt: skip
-    save_config(best, out, split=split, test_size=test_size)
+    try:
+        best, table = run_tune(
+            df, n_trials=trials, split=split, test_size=test_size, text_encoder=encoder,
+            image_encoder=image_encoder, seed=seed, log=typer.echo,
+        )  # fmt: skip
+    except ValueError as exc:  # too little data, every trial diverged
+        raise typer.BadParameter(str(exc)) from exc
+    # everything that decides which rows the tuning scored on, so `train` can warn on a
+    # mismatch, and the input features the settings were chosen for
+    save_config(best, out, split=split, test_size=test_size, split_seed=best.seed,
+                target="views", all_snapshots=True, videos=int(df["video_id"].nunique()),
+                test_from=test_from(df, split, test_size, best.seed),
+                test_tied=test_tied(df, split, test_size, best.seed),
+                text_encoder=encoder, image_encoder=image_encoder)  # fmt: skip
     table.to_csv(out.with_suffix(".trials.csv"), index=False)
     typer.echo(table.head(5).to_string(index=False, float_format=lambda v: f"{v:.4g}"))
     typer.echo(f"\nBest config written to {out}; use it with `ytviews train --config {out}`")
@@ -1527,8 +1849,14 @@ def serve(
         import uvicorn
     except ImportError as exc:
         raise typer.BadParameter("install the API extra: pip install 'ytviews[api]'") from exc
+    import os
+
     from .api import create_app
 
+    if not os.environ.get("YTVIEWS_API_KEY") and host not in ("127.0.0.1", "localhost", "::1"):
+        typer.secho(f"Warning: serving on {host} with no YTVIEWS_API_KEY: anyone who can reach "
+                    "this port can use every endpoint. Set a key, or serve on 127.0.0.1 "
+                    "behind your own proxy.", fg="yellow", err=True)  # fmt: skip
     uvicorn.run(create_app(model), host=host, port=port)
 
 
@@ -1537,19 +1865,20 @@ def export_onnx_cmd(model: ModelOpt = settings.default_model_path) -> None:
     """Export the network to ONNX, to serve without PyTorch (YTVIEWS_BACKEND=onnx)."""
     try:
         from .onnx_backend import export_onnx
-        from .predictor import Predictor, VideoInput
+        from .predictor import Predictor
 
-        out = export_onnx(model)
+        out = export_onnx(model, verify=False)  # checked below, to report the difference
     except ImportError as exc:
         raise typer.BadParameter(
             f"{exc}. Install the exporter: pip install 'ytviews[onnx-export]'"
         ) from exc
-    torch_p, onnx_p = Predictor.load(model, backend="torch"), Predictor.load(model, backend="onnx")
-    probe = [VideoInput(title=t, subscribers=s) for t, s in (("Probe", 1e3), ("Another", 1e6))]
-    # the whole range: with a LightGBM-heavy blend the median barely involves the network
-    pairs = zip(torch_p.predict(probe), onnx_p.predict(probe), strict=True)
-    diff = max(abs(getattr(a, f) - getattr(b, f)) / max(getattr(a, f), 1e-9)
-               for a, b in pairs for f in ("low", "median", "high"))  # fmt: skip
+    from .onnx_backend import verify_export
+
+    try:
+        diff = verify_export(model)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    torch_p = Predictor.load(model, backend="torch")
     typer.echo(f"Wrote {out} (max difference from PyTorch on a probe: {diff:.1e})")
     needs_torch = [
         f"{what} encoder ({kind})"
@@ -1575,6 +1904,8 @@ def report(
     ] = None,
 ) -> None:
     """Print the evaluation report saved with a model (or export it as a web page)."""
+    if not (model / "meta.json").exists():
+        raise typer.BadParameter(f"no trained model at {model}")
     if html is not None:
         from .report_html import write_html_report
 
@@ -1583,7 +1914,72 @@ def report(
     path = model / "report.md"
     if not path.exists():
         raise typer.BadParameter(f"no report at {path}")
-    typer.echo(path.read_text())
+    typer.echo(path.read_text(encoding="utf-8"))
+
+
+def _note_declined(model: Path, new_videos: int) -> None:
+    """Record in the kept model's meta.json that a retrain was tried on ``new_videos`` new
+    videos and did worse (replaced atomically: a server may be reading it)."""
+    path = model / "meta.json"
+    try:
+        meta = json.loads(path.read_text(encoding="utf-8"))
+        meta["retrain_declined"] = {"at": datetime.now(timezone.utc).isoformat(),
+                                    "new_videos": int(new_videos)}  # fmt: skip
+        tmp = path.with_name(f".{path.name}.tmp")
+        tmp.write_text(json.dumps(meta, indent=2, default=str), encoding="utf-8")
+        tmp.replace(path)
+    except (OSError, ValueError):
+        pass
+
+
+def _reexport_onnx(model: Path, had_export: bool) -> None:
+    """A retrained model has no ONNX export (an old one would be for the old network): make
+    one again if the model had one, so a server on YTVIEWS_BACKEND=onnx picks it up."""
+    from .onnx_backend import ONNX_FILE
+
+    if not had_export or (model / ONNX_FILE).exists():
+        return
+    try:
+        from .onnx_backend import export_onnx
+
+        export_onnx(model)
+        typer.echo(f"exported {model} to ONNX again")
+    except Exception as exc:  # noqa: BLE001 - the retrain itself succeeded
+        typer.secho(f"Warning: couldn't export the retrained model to ONNX ({exc}); run "
+                    f"`ytviews export-onnx {model}`.", fg="yellow")  # fmt: skip
+
+
+def _retired(model: Path) -> Path:
+    return model.with_name(f".{model.name}-retired")
+
+
+def _restore_retired(model: Path) -> bool:
+    """Put back the model an earlier swap stopped half way through retiring (killed between
+    the two renames): it is the only copy, with the tuned settings a retrain reuses."""
+    retired = _retired(model)
+    if retired.exists() and not model.exists():
+        retired.rename(model)
+        return True
+    return False
+
+
+def _promote(candidate: Path, model: Path) -> None:
+    """Swap a freshly trained model folder in for the current one.
+
+    Two renames instead of delete-then-rename: the folder is never half-deleted while a server
+    (`ytviews serve`, the app) may be reading it.
+    """
+    retired = _retired(model)
+    _restore_retired(model)
+    if retired.exists():
+        shutil.rmtree(retired)
+    model.rename(retired)
+    try:
+        candidate.rename(model)
+    except OSError:
+        retired.rename(model)  # put the old one back rather than leave no model
+        raise
+    shutil.rmtree(retired, ignore_errors=True)  # swapped: a leftover copy is harmless
 
 
 @app.command()
@@ -1615,7 +2011,7 @@ def update(
 ) -> None:
     """Routine upkeep in one go: refresh, enrich, check the model, retrain if needed, report."""
     _check_timezone(timezone)
-    from .monitor import monitor
+    from .monitor import MIN_VIDEOS, monitor
     from .predictor import Predictor
     from .store import VideoStore
 
@@ -1632,44 +2028,117 @@ def update(
         typer.secho("skipped: no YOUTUBE_API_KEY set", fg="yellow")
     else:
         from .collect import refresh as do_refresh
-        from .youtube import QuotaExceeded
+        from .youtube import QuotaExceeded, is_api_failure
 
-        client = _client(quota_budget)
-        with VideoStore(db) as store:
-            try:
-                n = do_refresh(client, store)
-                typer.echo(f"refreshed {n} videos ({client.quota_used} quota units)")
-            except QuotaExceeded as exc:
-                typer.secho(f"stopped early: {exc} Kept what was fetched.", fg="yellow")
+        try:
+            client = _client(quota_budget)
+        except typer.BadParameter as exc:  # the youtube extra isn't installed: still go on
+            client = None
+            typer.secho(f"skipped: {exc}", fg="yellow")
+        if client is not None:
+            with VideoStore(db) as store:
+                try:
+                    n = do_refresh(client, store)
+                    typer.echo(f"refreshed {n} videos ({client.quota_used} quota units)")
+                except QuotaExceeded as exc:
+                    typer.secho(f"stopped early: {exc} Kept what was fetched.", fg="yellow")
+                except Exception as exc:  # offline, a bad key...: the offline steps still run
+                    if not is_api_failure(exc):
+                        raise
+                    typer.secho(f"skipped: {exc}", fg="yellow")
 
     step("Shorts and thumbnails (no quota)")
     from .collect import detect_shorts, download_thumbnails
     from .images import thumbnail_dir_for
 
     with VideoStore(db) as store:
-        try:
-            if not enrich:
-                raise OSError("--no-enrich")
-            counts = detect_shorts(store)
-            typer.echo(f"Shorts check: {counts}")
-            ok, failed = download_thumbnails(store, thumbnail_dir_for(db))
-            typer.echo(f"thumbnails: {ok} new, {failed} failed")
-        except OSError as exc:  # offline: the model falls back gracefully without these
-            typer.secho(f"skipped: {exc}", fg="yellow")
+        if not enrich:
+            typer.echo("skipped (--no-enrich)")
+        else:  # each on its own: youtube.com blocked doesn't stop thumbnails from i.ytimg.com
+            try:
+                typer.echo(f"Shorts check: {detect_shorts(store)}")
+            except OSError as exc:  # offline: the model falls back gracefully without these
+                typer.secho(f"Shorts check skipped: {exc}", fg="yellow")
+            try:
+                ok, failed = download_thumbnails(store, thumbnail_dir_for(db))
+                typer.echo(f"thumbnails: {ok} new, {failed} failed")
+            except OSError as exc:
+                typer.secho(f"thumbnails skipped: {exc}", fg="yellow")
 
     step("Checking the model")
+    if _restore_retired(model):
+        typer.secho(f"restored {model} from a swap that stopped half way", fg="yellow")
     df_all = _load_training_frame(db)
     existing = None
+    watch = None  # the monitor result, when it ran
+    old: dict = {}  # the current model's settings, reused for a retrain
     reason = "--retrain always" if retrain == "always" else None
+    unloadable = False
     try:
-        existing = Predictor.load(model)
+        # PyTorch, whatever YTVIEWS_BACKEND serves with: a retrain needs it anyway, and on ONNX
+        # a missing or stale export read as "no model", replacing it without the keep-better gate
+        existing = Predictor.load(model, backend="torch")
+        old = existing.meta
     except FileNotFoundError:
         reason = reason or f"no model at {model}"
-    if existing is not None:
-        if existing.target == "views":
-            verdict = monitor(existing, df_all).verdict
+    except Exception as exc:
+        from .predictor import is_incompatible_save
+
+        if not is_incompatible_save(exc):  # e.g. an optional package missing here: don't retrain
+            hint = (
+                f" Install the missing package ({exc.name}); `ytviews doctor` lists the extras."
+                if isinstance(exc, ImportError) and getattr(exc, "name", None)
+                else ""
+            )
+            raise typer.BadParameter(
+                f"the model at {model} could not be loaded ({type(exc).__name__}: {exc}), and "
+                f"retraining wouldn't fix that, so it was left as it is.{hint}"
+            ) from exc
+        unloadable = True
+        typer.echo(f"the model at {model} could not be loaded ({type(exc).__name__}: {exc})")
+        try:
+            old = json.loads((model / "meta.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            old = {}
+    outdated = unloadable or (existing is not None and existing.features.outdated)
+    if outdated:
+        # it can't predict at all, so neither the monitor nor the keep-better check can run
+        if not unloadable:
+            typer.echo("the model was trained by an older ytviews with different features")
+        if retrain == "never":
+            raise typer.BadParameter(
+                "the model must be retrained to work with this ytviews version; run without "
+                "--retrain never (its settings are reused) or with `ytviews train`"
+            )
+        reason = reason or "the model uses an older feature set"
+    elif existing is not None:
+        undated = not existing.meta.get("created_at")  # a hand-edited meta.json
+        if undated:  # which videos are new to it is unknown: neither check can run
+            typer.echo("the model's meta.json has no created_at")
+            reason = reason or "the model has no training time"
+        elif existing.target == "views":
+            watch = monitor(existing, df_all)
+            verdict = watch.verdict
             typer.echo(f"monitor: {verdict}")
-            if verdict.startswith("degraded"):
+            from .monitor import SMALL_REFERENCE
+
+            if existing.meta.get("split", "time") != "time":
+                typer.secho(f"Note: the model was trained with a {existing.meta['split']} split, "
+                            "so the monitor can't say it degraded and --retrain auto never "
+                            "retrains it; use --retrain always", fg="yellow")  # fmt: skip
+            # a reference from too few test videos never clears by waiting: a retrain on
+            # today's larger data measures it again
+            alarm = verdict.startswith("degraded") or (
+                verdict.startswith(SMALL_REFERENCE) and watch.n_videos >= MIN_VIDEOS
+            )
+            declined = existing.meta.get("retrain_declined") or {}
+            seen = watch.n_videos + watch.unscored  # a model scoring none still counts them
+            if alarm and declined and seen < declined.get("new_videos", 0) + MIN_VIDEOS:
+                # the last retrain for this alarm did worse and was dropped: the same videos
+                # would only repeat it
+                typer.echo(f"a retrain for this was tried and kept the current model; waiting "
+                           f"for {MIN_VIDEOS} more new videos")  # fmt: skip
+            elif alarm:
                 reason = reason or verdict
         else:
             typer.echo(f"monitor skipped: the model predicts {existing.target}")
@@ -1683,23 +2152,42 @@ def update(
         from .pipeline import run_experiment
         from .train import TrainConfig
 
-        old = existing.meta if existing is not None else {}
         cfg = TrainConfig()
         if old.get("train_config"):
-            from .tune import config_from_dict
+            from .tune import config_from_dict, test_from, test_tied, tuned_mismatch
 
             cfg = config_from_dict(old["train_config"])
-        # With a model to replace, train next to it and swap only if the new one isn't worse.
-        gated = existing is not None and existing.target == "views" and keep_better
-        target_dir = model.with_name(f".{model.name}-candidate") if gated else model
+            said = tuned_mismatch(old.get("tuned_with") or {}, {
+                "split": old.get("split", "time"), "test_size": old.get("test_size", 0.2),
+                "target": old.get("target", "views"), "all_snapshots": True,
+                "split_seed": cfg.seed, "videos": int(df_all["video_id"].nunique()),
+                "test_from": test_from(df_all, old.get("split", "time"),
+                                       old.get("test_size", 0.2), cfg.seed),
+                "test_tied": test_tied(df_all, old.get("split", "time"),
+                                       old.get("test_size", 0.2), cfg.seed),
+            })  # fmt: skip
+            if said:
+                typer.secho(f"Warning: the model's settings were tuned with {said}; this "
+                            "retrain may test on rows the tuning was scored on. Re-run "
+                            "`ytviews tune` to fix.", fg="yellow")  # fmt: skip
+        # With a model to replace, train next to it and swap it in whole (and, for a working
+        # model, only if the new one isn't worse): a crash never leaves a mix of old and new files.
+        gated = (existing is not None and not outdated and existing.target == "views"
+                 and keep_better and bool(existing.meta.get("created_at")))  # fmt: skip
+        replacing = model.exists()
+        had_export = (model / "network.onnx").exists()
+        target_dir = model.with_name(f".{model.name}-candidate") if replacing else model
         if target_dir != model and target_dir.exists():
             shutil.rmtree(target_dir)
         meta = run_experiment(
             df_all, target_dir, split=old.get("split", "time"),
             test_size=old.get("test_size", 0.2),
-            text_encoder=old.get("text_encoder", "auto"),
-            image_encoder=old.get("image_encoder", "auto"),
+            text_encoder=_retrain_text_encoder(old, existing),
+            image_encoder=old.get("requested", {}).get(
+                "image_encoder", old.get("image_encoder", "auto")
+            ),
             config=cfg, target=old.get("target", "views"), log=typer.echo,
+            tuned_with=old.get("tuned_with"),
         )  # fmt: skip
         if gated:
             from .compare import gate_candidate, should_promote
@@ -1712,18 +2200,26 @@ def update(
                 )
             else:
                 typer.echo("no held-out videos the current model hasn't seen; can't compare")
+            if check.note:
+                typer.secho(f"Note: {check.note}", fg="yellow")
             if should_promote(check):
-                shutil.rmtree(model)
-                target_dir.rename(model)
+                _promote(target_dir, model)
                 typer.echo(f"saved to {model} ({meta['elapsed_s']}s)")
             else:
                 shutil.rmtree(target_dir)
-                typer.secho(
-                    f"kept the current model: the retrained one did worse ({check.verdict})",
-                    fg="yellow",
-                )
+                if watch is not None and reason == watch.verdict:  # the monitor's alarm:
+                    # remembered, so the next update doesn't redo it (not a forced retrain's)
+                    _note_declined(model, watch.n_videos + watch.unscored)
+                why = (
+                    "the retrained one did worse" if check.b_finite and np.isfinite(check.mae_b)
+                    else "the retrained one gives predictions that are not numbers"
+                )  # fmt: skip
+                typer.secho(f"kept the current model: {why} ({check.verdict})", fg="yellow")
         else:
+            if replacing:
+                _promote(target_dir, model)
             typer.echo(f"saved to {model} ({meta['elapsed_s']}s)")
+        _reexport_onnx(model, had_export)
     else:
         typer.echo("no retraining needed")
 
@@ -1738,19 +2234,18 @@ def update(
         typer.secho(f"no model at {model}, so no model report; run `ytviews train`", fg="yellow")
     if channel and (model / "meta.json").exists():
         p = Predictor.load(model)
-        latest = _load_training_frame(db, all_snapshots=False)
         from .digest import weekly_digest
 
         everything = _load_training_frame(db)
         for ch in channel:
             try:
                 out = write_channel_report(
-                    p, latest, ch, reports / f"channel-{ch}.html", timezone_name=timezone
+                    p, everything, ch, reports / f"channel-{ch}.html", timezone_name=timezone
                 )
                 typer.echo(f"wrote {out}")
                 if p.target == "views":
                     text = weekly_digest(p, everything, ch, timezone_name=timezone)
-                    (reports / f"digest-{ch}.md").write_text(text)
+                    (reports / f"digest-{ch}.md").write_text(text, encoding="utf-8")
                     typer.echo(f"wrote {reports / f'digest-{ch}.md'}")
             except ValueError as exc:
                 typer.secho(f"{ch}: {exc}", fg="yellow")
@@ -1779,12 +2274,16 @@ def benchmark(
     ] = True,
     region: Annotated[list[str] | None, typer.Option(help="Trending region (repeatable).")] = None,
     language: Annotated[str, typer.Option(help="Keep videos in this language ('' = any).")] = "en",
+    enrich: Annotated[
+        bool, typer.Option(help="Detect Shorts and download thumbnails (asks youtube.com).")
+    ] = True,
     text_encoder: Annotated[str, typer.Option(help="auto | sbert | sbert-ft | tfidf")] = "auto",
     image_encoder: Annotated[str, typer.Option(help="auto | clip | stats | none")] = "auto",
     quota_budget: int = 9000,
 ) -> None:
     """Real-data benchmark: collect with your API key, train on two splits, write results."""
-    from .benchmark import DEFAULT_REGIONS, collect_dataset, enrich, run_benchmark
+    from .benchmark import DEFAULT_REGIONS, collect_dataset, run_benchmark
+    from .benchmark import enrich as enrich_store
     from .store import VideoStore
 
     with VideoStore(db) as store:
@@ -1801,7 +2300,10 @@ def benchmark(
                                 language=language, log=typer.echo)  # fmt: skip
             typer.echo(f"stored {n} snapshots using {client.quota_used} quota units")
             typer.secho("== Shorts and thumbnails", bold=True)
-            enrich(store, db, log=typer.echo)
+            if enrich:
+                enrich_store(store, db, log=typer.echo)
+            else:
+                typer.echo("skipped (--no-enrich)")
             have = store.counts()["videos"]
     if have < min_videos and collect:
         typer.secho(
@@ -1820,7 +2322,7 @@ def benchmark(
     path = run_benchmark(df, out, text_encoder=text_encoder, image_encoder=image_encoder,
                          log=typer.echo)  # fmt: skip
     typer.secho(f"\nWrote {path}", bold=True)
-    typer.echo(path.read_text().split("## For the README")[-1].strip())
+    typer.echo(path.read_text(encoding="utf-8").split("## For the README")[-1].strip())
 
 
 @app.command()
@@ -1842,7 +2344,7 @@ def demo(
     df = _load_training_frame(db)
     cfg = TrainConfig(ensemble=2)
     run_experiment(df, out, text_encoder=encoder, image_encoder="stats", config=cfg, log=typer.echo)
-    typer.echo((out / "report.md").read_text())
+    typer.echo((out / "report.md").read_text(encoding="utf-8"))
     p = Predictor.load(out)
     base = VideoInput(title="", subscribers=250_000, category_id="20", duration_s=900)
     typer.echo("Title comparison for a 250K-subscriber gaming channel (7 days after upload):")
@@ -1861,3 +2363,17 @@ def demo(
 
 if __name__ == "__main__":  # pragma: no cover
     app()
+
+
+def main() -> None:
+    """The ``ytviews`` command: :data:`app`, with an outdated model reported in one line."""
+    from .features import OutdatedModelError
+
+    try:
+        app()
+    except OutdatedModelError as exc:
+        typer.secho(f"Error: {exc} (Or run `ytviews update`.)", fg="red", err=True)
+        raise SystemExit(1) from None
+    except FileNotFoundError as exc:  # no trained model yet, a mistyped --config or CSV...
+        typer.secho(f"Error: {exc}", fg="red", err=True)
+        raise SystemExit(1) from None

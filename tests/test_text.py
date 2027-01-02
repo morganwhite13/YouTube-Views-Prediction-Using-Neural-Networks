@@ -92,3 +92,56 @@ def test_multilingual_encoder_uses_the_multilingual_model(monkeypatch, tmp_path)
     assert enc.model_name == text.MULTILINGUAL_SBERT_MODEL and names == [enc.model_name]
     assert enc.transform(["hola", "bonjour"]).shape == (2, 2)
     text._MODEL_CACHE.clear()
+
+
+def test_tfidf_encoder_with_no_tokens_gives_a_constant_column():
+    enc = text.TfidfSvdEncoder().fit([""] * 60)  # every description empty, as on a Shorts channel
+    assert enc.output_dim == 1
+    assert (enc.transform(["anything", ""]) == 0).all()
+
+
+def test_features_fit_when_every_description_is_empty(synthetic_df):
+    from ytviews.features import FeatureBuilder
+
+    df = synthetic_df.assign(description="", tags="")
+    fb = FeatureBuilder(text_encoder="tfidf", image_encoder="none").fit(df)
+    x = fb.transform(df.head(5))
+    assert all(v.shape[0] == 5 for v in (x.values() if isinstance(x, dict) else [x]))
+
+
+def test_tfidf_encodes_each_distinct_text_once_with_the_same_result():
+    titles = ["Minecraft speedrun", "Cooking pasta", "minecraft SPEEDRUN", "Cooking pasta"] * 10
+    enc = text.TfidfSvdEncoder(dim=4).fit(titles)
+    batch = enc.transform(titles)
+    one_by_one = np.vstack([enc.transform([t]) for t in titles])
+    assert np.allclose(batch, one_by_one, atol=1e-6)
+    assert (batch[0] == batch[2]).all()  # case-insensitive, as before
+    assert enc.transform([]).shape == (0, enc.output_dim)
+
+
+def test_tfidf_keeps_char_ngrams_when_every_word_is_rare():
+    from ytviews.text import TfidfSvdEncoder
+
+    titles = [f"zq{i}x vb{i}k" for i in range(60)]  # no word is in two titles
+    enc = TfidfSvdEncoder(8).fit(titles)
+    words = [p for _, p in enc._vectorizer.transformer_list if p.analyzer == "word"]
+    assert not words  # nothing passes min_df for words...
+    assert enc.output_dim > 1 and enc.transform(titles[:2]).any()  # ...the n-grams are kept
+
+
+def test_the_multilingual_encoder_is_recorded_as_itself():
+    from ytviews.text import MULTILINGUAL_SBERT_MODEL, SentenceTransformerEncoder
+
+    assert SentenceTransformerEncoder(MULTILINGUAL_SBERT_MODEL).kind == "sbert-multi"
+    assert SentenceTransformerEncoder().kind == "sbert"
+
+
+def test_fine_tuned_encoder_handles_an_empty_batch():
+    import numpy as np
+
+    from ytviews.text import FineTunedSentenceEncoder
+
+    enc = FineTunedSentenceEncoder.__new__(FineTunedSentenceEncoder)
+    enc._dim = 384
+    out = FineTunedSentenceEncoder.transform(enc, [])
+    assert out.shape[0] == 0 and out.ndim == 2 and isinstance(out, np.ndarray)

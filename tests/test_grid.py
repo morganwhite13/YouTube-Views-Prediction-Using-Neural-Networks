@@ -1,4 +1,5 @@
 import re
+from datetime import datetime, timezone
 
 import numpy as np
 from typer.testing import CliRunner
@@ -19,14 +20,17 @@ def _thumbs(tmp_path):
 
 def test_grid_scores_every_pair_consistently_with_single_predictions(trained, tmp_path):
     p = Predictor.load(trained[0])
-    base = VideoInput(title="x", subscribers=50_000)
+    at = datetime(2030, 6, 1, 15, tzinfo=timezone.utc)  # fixed: "now" moves with the clock
+    base = VideoInput(title="x", subscribers=50_000, published_at=at)
     titles = ["I Tried Every Fast Food Burger", "weekly update #12", "Building a House in 24h"]
     thumbs = _thumbs(tmp_path)
     grid = p.compare_grid(base, titles, thumbs)
     assert len(grid) == 6 and grid["median"].is_monotonic_decreasing
     assert grid["vs_best"].iloc[0] == 1.0
     row = grid[(grid["title"] == titles[1]) & (grid["thumbnail"] == thumbs[1])].iloc[0]
-    single = p.predict(VideoInput(title=titles[1], subscribers=50_000, thumbnail_path=thumbs[1]))
+    single = p.predict(
+        VideoInput(title=titles[1], subscribers=50_000, thumbnail_path=thumbs[1], published_at=at)
+    )
     assert np.isclose(row["median"], single[0].median, rtol=1e-5)
     # interactions are relative to an additive model: their log mean is zero
     assert abs(np.log(grid["interaction"]).mean()) < 1e-6

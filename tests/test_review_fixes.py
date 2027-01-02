@@ -140,6 +140,30 @@ def test_clip_marks_unreadable_images_missing_and_does_not_cache_them(monkeypatc
     assert (feats[0] == 1).all() and (feats[1] == 0).all()
     from ytviews.cache import EmbeddingCache
 
-    with EmbeddingCache("fake") as c:
+    # the namespace carries the decode version (round 128)
+    with EmbeddingCache(images._namespace("fake", images.DECODE_VERSION)) as c:
         assert c.size() == 1  # only the readable image was cached
     images._MODEL_CACHE.clear()
+
+
+def test_clip_dimension_is_measured_when_the_model_does_not_report_it(monkeypatch):
+    from ytviews import images
+
+    class SilentClip:  # what some sentence-transformers versions give for CLIP models
+        def __init__(self, name, device):
+            pass
+
+        def get_sentence_embedding_dimension(self):
+            return None
+
+        def encode(self, imgs, **kw):
+            return np.ones((len(imgs), 5))
+
+    monkeypatch.setitem(
+        sys.modules, "sentence_transformers", types.SimpleNamespace(SentenceTransformer=SilentClip)
+    )
+    images._MODEL_CACHE.clear()
+    try:
+        assert images.ClipImageEncoder("silent").fit([]).output_dim == 5
+    finally:
+        images._MODEL_CACHE.clear()

@@ -55,7 +55,42 @@ def test_benchmark_cli_guards(synthetic_db, fake_youtube, tmp_path, monkeypatch)
     # with a key: one collection pass, then a note to come back tomorrow
     monkeypatch.setattr(cli, "settings", dataclasses.replace(keyless, api_key="fake"))
     monkeypatch.setattr(cli, "_client", lambda quota_budget: YouTubeClient(service=fake_youtube))
-    r = runner.invoke(cli.app, ["benchmark", "--db", str(tmp_path / "real.db"),
-                                "--min-videos", "100000", "--region", "US"])  # fmt: skip
+    args = ["benchmark", "--db", str(tmp_path / "real.db"), "--min-videos", "100000",
+            "--region", "US", "--no-enrich"]  # fmt: skip
+    r = runner.invoke(cli.app, args)
     assert r.exit_code == 0, r.output
     assert "run this again tomorrow" in r.output
+
+
+def test_an_api_error_while_collecting_keeps_what_was_stored(fake_youtube, tmp_path):
+    client = YouTubeClient(service=fake_youtube)
+
+    def bad_region(*a, **k):
+        raise RuntimeError("HttpError 400: invalid regionCode 'UK'")
+
+    client.trending = bad_region
+    logs = []
+    with VideoStore(tmp_path / "r.db") as store:
+        collect_dataset(client, store, regions=("UK",), log=logs.append)
+        assert store.counts()["videos"] > 0  # the seed channels were collected first
+    assert any("API error" in m and "GB" in m for m in logs)
+
+
+def test_results_are_written_as_utf8(monkeypatch, tmp_path):
+    import pathlib
+
+    from ytviews import benchmark
+
+    encodings = []
+    real = pathlib.Path.write_text
+
+    def spy(self, data, encoding=None, *a, **k):
+        encodings.append(encoding)  # not the locale's (cp1252 on Windows can't hold "²")
+        return real(self, data, encoding, *a, **k)
+
+    monkeypatch.setattr(pathlib.Path, "write_text", spy)
+    monkeypatch.setattr(benchmark, "render_results", lambda *a: "R² 0.88 – done\n")
+    monkeypatch.setattr(benchmark, "dataset_summary", lambda df: {})
+    monkeypatch.setattr(benchmark, "run_experiment", lambda *a, **k: {})
+    path = benchmark.run_benchmark(None, tmp_path, splits=("time",))
+    assert path.read_bytes().decode("utf-8") == "R² 0.88 – done\n" and encodings == ["utf-8"]

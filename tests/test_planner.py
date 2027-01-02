@@ -1,6 +1,8 @@
 import base64
 import json
+import re
 import shutil
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -17,8 +19,11 @@ from ytviews.store import VideoStore
 from ytviews.synthetic import render_thumbnail
 
 runner = CliRunner()
+# "now" fixed when the tests start: otherwise it moves with the clock, and predictions compared
+# across calls differ when they straddle a minute
 VIDEO = VideoInput(title="minecraft hardcore day 12", subscribers=50_000, category_id="20",
-                   duration_s=900, recent_video_views=[12_000, 8_000, 20_000])  # fmt: skip
+                   duration_s=900, recent_video_views=[12_000, 8_000, 20_000],
+                   as_of=datetime.now(timezone.utc))  # fmt: skip
 
 
 @pytest.fixture(scope="module")
@@ -152,14 +157,24 @@ def test_live_uploads_in_channel_report(predictor, synthetic_db):
     assert len(live) >= 1 and (live["age_days"] < 14).all()
     assert (live["median"] >= live["views"]).all()  # cumulative views never go down
     assert (live["low"] <= live["median"]).all() and (live["median"] <= live["high"]).all()
-    assert "Still growing" in channel_report_html(predictor, df, channel)
+    at = df["fetched_at"].max().to_pydatetime()  # the synthetic store's "now"
+    assert "Still growing" in channel_report_html(predictor, df, channel, now=at)
     old = df.assign(fetched_at=df["published_at"] + pd.Timedelta(days=400))
     assert live_uploads(predictor, old, channel).empty
+
+
+def _retrain_quickly(model):
+    """Shrink the saved training settings `update` reuses, so the retrain takes seconds."""
+    meta = json.loads((model / "meta.json").read_text())
+    meta["train_config"].update(ensemble=1, epochs=8, patience=3)
+    (model / "meta.json").write_text(json.dumps(meta))
+    return meta["train_config"]
 
 
 def test_update_retrains_and_writes_reports(trained, synthetic_db, tmp_path):
     model = tmp_path / "model"
     shutil.copytree(trained[0], model)
+    quick = _retrain_quickly(model)
     with VideoStore(synthetic_db) as store:
         channel = store.load_dataset(all_snapshots=False)["channel_id"].iloc[0]
     reports = tmp_path / "reports"
@@ -179,9 +194,8 @@ def test_update_retrains_and_writes_reports(trained, synthetic_db, tmp_path):
     meta = json.loads((model / "meta.json").read_text())
     assert meta["created_at"] != before
     assert not (tmp_path / ".model-candidate").exists()
-    assert (
-        meta["train_config"] == json.loads((trained[0] / "meta.json").read_text())["train_config"]
-    )  # the previous model's settings are reused
+    assert not (tmp_path / ".model-retired").exists()
+    assert meta["train_config"] == quick  # the previous model's settings are reused
 
     r = runner.invoke(app, [*args, "--retrain", "sometimes"])
     assert r.exit_code != 0
@@ -209,6 +223,36 @@ def test_pulse_fetches_and_forecasts_latest_uploads(predictor):
     assert list(live["title"]) == ["Video v000", "Video v001", "Video v002", "Video v003"]
     assert (live["median"] >= live["views"]).all()
     assert client.quota_used <= 5
+
+
+def test_pulse_cli_prints_a_line_per_upload(trained, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from conftest import FakeYouTube
+
+    from ytviews import cli
+    from ytviews.youtube import YouTubeClient
+
+    class Recent(FakeYouTube):
+        def video_item(self, vid):
+            item = FakeYouTube.video_item(vid)
+            age = timedelta(days=0.5 + 2 * int(vid[1:]))
+            item["snippet"]["publishedAt"] = (datetime.now(timezone.utc) - age).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            )
+            return item
+
+    service = Recent(n_uploads=30)
+    monkeypatch.setattr(cli, "_client", lambda quota_budget: YouTubeClient(service=service))
+    r = runner.invoke(app, ["pulse", "--channel-id", "UC1", "--model", str(trained[0]), "--n", "3"])
+    assert r.exit_code == 0, r.output
+    assert "pace" in r.output and "Video v000" in r.output and "quota units" in r.output
+    assert r.output.count("Video v") == 3
+
+    service.uploads = []  # a channel with nothing recent
+    r = runner.invoke(app, ["pulse", "--channel-id", "UC1", "--model", str(trained[0])])
+    assert r.exit_code == 0, r.output
+    assert "No uploads younger" in r.output
 
 
 def test_title_terms_find_words_that_beat_expectations():
@@ -386,3 +430,147 @@ def test_plan_record_cli(trained, tmp_path):
     assert r.exit_code == 0 and "Recorded as plan 1" in r.output, r.output
     with VideoStore(db) as store:
         assert len(store.plans()) == 1
+
+
+def test_update_retrains_a_model_from_an_older_feature_set(trained, synthetic_db, tmp_path):
+    import joblib
+
+    model = tmp_path / "model"
+    shutil.copytree(trained[0], model)
+    _retrain_quickly(model)
+    fb = joblib.load(model / "features.joblib")
+    fb.feature_names_ = [c for c in fb.feature_names_ if not c.startswith("dow_")]  # as before
+    joblib.dump(fb, model / "features.joblib")
+    args = ["update", "--db", str(synthetic_db), "--model", str(model), "--no-fetch",
+            "--no-enrich", "--reports", str(tmp_path / "reports")]  # fmt: skip
+    r = runner.invoke(app, [*args, "--retrain", "never"])
+    assert r.exit_code != 0 and "must be retrained" in r.output
+    r = runner.invoke(app, [*args, "--retrain", "auto"])
+    assert r.exit_code == 0, r.output
+    assert "older feature set" in r.output
+    assert not joblib.load(model / "features.joblib").outdated
+    assert not (tmp_path / ".model-candidate").exists()
+
+
+def test_update_retrains_a_model_that_no_longer_loads(trained, synthetic_db, tmp_path):
+    from ytviews.predictor import Predictor, model_is_outdated
+
+    model = tmp_path / "model"
+    shutil.copytree(trained[0], model)
+    _retrain_quickly(model)
+    (model / "features.joblib").write_bytes(b"saved by a ytviews whose classes changed")
+    assert model_is_outdated(model)  # doctor and models flag it
+    args = ["update", "--db", str(synthetic_db), "--model", str(model), "--no-fetch",
+            "--no-enrich", "--reports", str(tmp_path / "reports")]  # fmt: skip
+    r = runner.invoke(app, [*args, "--retrain", "never"])
+    assert r.exit_code != 0 and "must be retrained" in r.output
+    r = runner.invoke(app, [*args, "--retrain", "auto"])
+    assert r.exit_code == 0, r.output
+    assert "could not be loaded" in r.output
+    Predictor.load(model)  # works again
+    assert not (tmp_path / ".model-candidate").exists()
+    assert not (tmp_path / ".model-retired").exists()
+
+
+def test_only_incompatible_saves_count_as_outdated():
+    import pickle
+
+    from ytviews.predictor import is_incompatible_save
+
+    assert is_incompatible_save(pickle.UnpicklingError("bad"))
+    assert is_incompatible_save(AttributeError("Can't get attribute 'OldEncoder'"))
+    assert is_incompatible_save(ModuleNotFoundError("gone", name="ytviews.old_module"))
+    assert is_incompatible_save(RuntimeError("Error(s) in loading state_dict for ViewsNet"))
+    assert is_incompatible_save(TypeError("__init__() missing 1 required positional argument"))
+    # a private module an upgraded (installed) package dropped
+    assert is_incompatible_save(ModuleNotFoundError("x", name="sklearn.ensemble._gb_losses"))
+    # a package missing on this machine, memory, a bad setting: retraining wouldn't help
+    assert not is_incompatible_save(ModuleNotFoundError("no lightgbm", name="lightgbm"))
+    assert not is_incompatible_save(ImportError("onnxruntime"))
+    assert not is_incompatible_save(MemoryError())
+    assert not is_incompatible_save(ValueError("YTVIEWS_BACKEND must be torch or onnx"))
+    import json
+
+    try:
+        json.loads("")  # an empty meta.json, left by an interrupted save
+    except json.JSONDecodeError as exc:
+        assert is_incompatible_save(exc)
+    assert is_incompatible_save(ValueError("unsupported pickle protocol: 6"))
+    assert is_incompatible_save(type("LightGBMError", (Exception,), {})("model format"))
+
+
+def test_update_explains_a_missing_package_instead_of_retraining(trained, synthetic_db, tmp_path,
+                                                                 monkeypatch):  # fmt: skip
+    from ytviews import predictor
+
+    model = tmp_path / "model"
+    shutil.copytree(trained[0], model)
+    before = (model / "model.pt").read_bytes()
+
+    def missing(*a, **kw):
+        raise ModuleNotFoundError("No module named 'lightgbm'", name="lightgbm")
+
+    monkeypatch.setattr(predictor.Predictor, "load", classmethod(lambda c, *a, **k: missing()))
+    args = ["update", "--db", str(synthetic_db), "--model", str(model), "--no-fetch",
+            "--no-enrich", "--reports", str(tmp_path / "r")]  # fmt: skip
+    r = runner.invoke(app, args)
+    assert r.exit_code != 0
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", r.output)  # CI's terminal adds colours
+    text = " ".join(plain.replace("│", " ").split())  # and the error box wraps lines
+    assert "Install the missing package (lightgbm)" in text and "Traceback" not in text
+    assert (model / "model.pt").read_bytes() == before  # untouched
+
+
+def test_a_two_week_schedule_across_spring_forward_keeps_every_day(trained):
+    from datetime import datetime, timezone
+
+    from ytviews.planner import schedule
+    from ytviews.predictor import Predictor, VideoInput
+
+    p = Predictor.load(trained[0])
+    videos = [VideoInput(title=f"Video {i}", subscribers=50_000) for i in range(8)]
+    # 23:30 in New York on 7 March 2027; clocks go forward a week later, on 14 March
+    start = datetime(2027, 3, 8, 4, 30, tzinfo=timezone.utc)
+    plan = schedule(p, videos, timezone_name="America/New_York", days=8, start=start)
+    days = sorted(
+        pd.Timestamp(t).tz_convert("America/New_York").date() for t in plan["published_at"]
+    )
+    assert len(days) == 8 and len(set(days)) == 8  # one per day; 15 March is not skipped
+
+
+def test_publish_slots_differ_only_in_hour_and_day_not_in_the_gap(trained):
+    from ytviews.predictor import Predictor, VideoInput
+
+    p = Predictor.load(trained[0])
+    v = VideoInput(title="t", subscribers=50_000, recent_video_views=[1e4, 2e4],
+                   recent_video_age_days=[1.0, 8.0])  # fmt: skip
+    rows = []
+    real = p.predict
+
+    def spy(videos):
+        rows.extend(x.to_row()["gap_days"] for x in videos)
+        return real(videos)
+
+    p.predict = spy
+    p.publish_times(v, "UTC")
+    assert max(rows) - min(rows) < 1e-9  # one gap for every slot, not 1 to 8 days
+
+
+def test_plan_credits_a_new_publish_time_to_publish_time(trained):
+    from datetime import datetime, timedelta, timezone
+
+    from ytviews.planner import make_plan
+    from ytviews.predictor import Predictor, VideoInput
+
+    p = Predictor.load(trained[0])
+    v = VideoInput(title="I built a castle", subscribers=50_000, recent_video_views=[1e4, 2e4],
+                   recent_video_age_days=[2.0, 9.0],
+                   published_at=datetime.now(timezone.utc) + timedelta(hours=1))  # fmt: skip
+    plan = make_plan(p, v)
+    # the gap is the draft's (2 days + the hour until it goes up), whichever slot wins
+    assert abs(plan.draft.days_since_last_upload - (2.0 + 1 / 24)) < 1e-3
+    assert plan.best.days_since_last_upload == plan.draft.days_since_last_upload
+    if plan.uplift_explanation is not None:
+        effects = plan.uplift_explanation.effects.set_index("group")["log_effect"]
+        history = effects.get("channel history", 0.0)
+        assert abs(history) < 1e-9  # no share of a publish-time change lands on the gap

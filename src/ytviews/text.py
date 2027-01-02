@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 from typing import Any
 
 import numpy as np
+import pandas as pd
 from sklearn.decomposition import TruncatedSVD
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.pipeline import make_union
@@ -28,6 +30,9 @@ DEFAULT_SBERT_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 MULTILINGUAL_SBERT_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 _URL_RE = re.compile(r"https?://\S+")
 _MODEL_CACHE: dict[str, Any] = {}
+# The cached models are shared by every thread (the API serves requests in a thread pool);
+# HuggingFace fast tokenizers raise "Already borrowed" when two threads use one at once.
+ENCODE_LOCK = threading.RLock()
 
 
 def clean_text(text: str, max_chars: int | None = None) -> str:
@@ -45,9 +50,14 @@ class TfidfSvdEncoder:
         self._svd: TruncatedSVD | None = None
 
     def fit(self, texts: list[str]) -> TfidfSvdEncoder:
+        # Fitted on the rows as given, repeats included: the network trains on one row per
+        # snapshot, and fitting on each distinct title once (which also makes min_df mean "in
+        # two videos") measured worse on the synthetic time split, blend MAE 0.508 -> 0.520
+        # and 0.505 -> 0.518 on two seeds (0.516 with min_df=1 too).
         texts = [t.lower() for t in texts]
         min_df = 2 if len(texts) >= 50 else 1
-        self._vectorizer = make_union(
+        parts = []
+        for vectorizer in (
             TfidfVectorizer(
                 ngram_range=(1, 2), min_df=min_df, sublinear_tf=True, max_features=50_000
             ),
@@ -58,25 +68,50 @@ class TfidfSvdEncoder:
                 sublinear_tf=True,
                 max_features=50_000,
             ),
-        )
-        matrix = self._vectorizer.fit_transform(texts)
+        ):
+            try:  # each on its own: no words left after pruning mustn't drop the n-grams too
+                vectorizer.fit(texts)
+                parts.append(vectorizer)
+            except ValueError:
+                pass
+        if not parts:  # no tokens at all (e.g. every description empty, as with Shorts)
+            self._vectorizer, self._svd = None, None
+            self._constant = True  # nothing to learn from: one all-zero column
+            return self
+        self._vectorizer = make_union(*parts)  # the fitted vectorizers, as they are
+        matrix = self._vectorizer.transform(texts)
+        self._constant = False
         n_components = max(1, min(self.dim, matrix.shape[1] - 1, matrix.shape[0] - 1))
         self._svd = TruncatedSVD(n_components=n_components, random_state=0).fit(matrix)
         return self
 
     @property
     def output_dim(self) -> int:
+        if getattr(self, "_constant", False):
+            return 1
         return self._svd.n_components if self._svd is not None else self.dim
 
     def transform(self, texts: list[str]) -> np.ndarray:
+        if getattr(self, "_constant", False):
+            return np.zeros((len(texts), 1), dtype=np.float32)
         if self._svd is None:
             raise RuntimeError("encoder must be fitted first")
-        out = self._svd.transform(self._vectorizer.transform([t.lower() for t in texts]))
-        return out.astype(np.float32)
+        if len(texts) == 0:  # scikit-learn refuses an empty batch
+            return np.zeros((0, self.output_dim), dtype=np.float32)
+        # Each distinct text once: every snapshot of a video (and every augmented copy) repeats
+        # its title and description, so training data is mostly duplicates. Rows are encoded
+        # independently, so the result is the same.
+        codes, unique = pd.factorize(pd.Series([t.lower() for t in texts], dtype=object))
+        out = self._svd.transform(self._vectorizer.transform(list(unique)))
+        return out.astype(np.float32)[codes]
 
 
 class SentenceTransformerEncoder:
-    kind = "sbert"
+    @property
+    def kind(self) -> str:
+        # what make_encoder needs to build it again: the multilingual model was recorded as
+        # plain "sbert", so a retrain quietly switched to the English-only one
+        return "sbert-multi" if self.model_name == MULTILINGUAL_SBERT_MODEL else "sbert"
 
     def __init__(self, model_name: str = DEFAULT_SBERT_MODEL) -> None:
         self.model_name = model_name
@@ -105,9 +140,10 @@ class SentenceTransformerEncoder:
         texts = list(texts)
 
         def encode(batch: list[str]) -> np.ndarray:
-            return self._model().encode(
-                batch, batch_size=64, normalize_embeddings=True, show_progress_bar=False
-            )
+            with ENCODE_LOCK:
+                return self._model().encode(
+                    batch, batch_size=64, normalize_embeddings=True, show_progress_bar=False
+                )
 
         keys = [text_key(t) for t in texts]
         return cached_encode(self.model_name, keys, texts, encode, self.output_dim)
@@ -149,10 +185,13 @@ class FineTunedSentenceEncoder(SentenceTransformerEncoder):
 
         model = self._base()
         self._dim = int(model.get_sentence_embedding_dimension())
-        if targets is None or len(texts) < 2:
+        y = None if targets is None else np.asarray(targets, dtype=np.float32)
+        if y is not None:  # hidden counts (NaN) say nothing: train on the known ones only
+            known = np.isfinite(y)
+            texts, y = [t for t, k in zip(texts, known, strict=True) if k], y[known]
+        if y is None or len(texts) < 2:
             self._tuned = model.eval()
             return self
-        y = np.asarray(targets, dtype=np.float32)
         y = (y - y.mean()) / (y.std() or 1.0)
         torch.manual_seed(self.seed)
         head = torch.nn.Linear(self._dim, 1)
@@ -171,7 +210,7 @@ class FineTunedSentenceEncoder(SentenceTransformerEncoder):
                 opt.zero_grad()
                 loss.backward()
                 opt.step()
-                losses.append(float(loss))
+                losses.append(loss.item())
             self.history.append(float(np.mean(losses)))
         self._tuned = model.eval()
         return self
@@ -187,11 +226,15 @@ class FineTunedSentenceEncoder(SentenceTransformerEncoder):
     def transform(self, texts: list[str]) -> np.ndarray:
         import torch
 
-        with torch.no_grad():
+        if len(texts) == 0:  # encode([]) is a 1-D (0,) array, which breaks standardising
+            return np.zeros((0, self.output_dim), dtype=np.float32)
+        # one shared tokenizer ("Already borrowed" from two API requests at once) and one
+        # lazy rebuild after loading: both under the lock, as the base encoder does
+        with ENCODE_LOCK, torch.no_grad():
             out = self._model().encode(
                 list(texts), batch_size=64, normalize_embeddings=True, show_progress_bar=False
             )
-        return np.asarray(out, dtype=np.float32)
+        return np.asarray(out, dtype=np.float32).reshape(len(texts), -1)
 
     def __getstate__(self) -> dict:
         state = self.__dict__.copy()

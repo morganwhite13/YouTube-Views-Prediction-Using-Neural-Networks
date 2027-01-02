@@ -81,6 +81,12 @@ class GrowthCurve(nn.Module):
         # youngest training example, where the sigmoids above have all switched off and a
         # tree model is flat. ``s >= 0`` and ``tau > 0`` are learned (tau per video), so the
         # term stays monotone and can fade out if the data disagrees.
+        # The age it reads is the standardised one, which FeatureBuilder clips at 8 std: a
+        # 1-hour-old video reaches that clip only if the training log-ages' std is under
+        # about (mean - log1p(1/24)) / 8, 0.55 for the README model (whose std is 1.60).
+        # Training ages that tightly bunched (all snapshots within a few days of one age) would
+        # make very young videos read as older; not passed unclipped, as that would change
+        # the inputs of saved and exported models for a case no real collection has shown.
         self.launch = launch  # {"age_mean", "age_std", "y_std"}: the scales of t and output
         if launch is not None:
             self.launch_tau = nn.Linear(in_dim, 1)

@@ -7,6 +7,7 @@ because the exact age of the video at each observation is known.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 from collections.abc import Iterable
@@ -16,6 +17,10 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+
+# Snapshots of a video closer together than this are one collection run (a video on several
+# trending charts, a refresh straight after a collect): the first is kept.
+SAME_RUN_SECONDS = 600
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS videos (
@@ -65,6 +70,11 @@ CREATE TABLE IF NOT EXISTS channel_stats (
     PRIMARY KEY (channel_id, fetched_at)
 );
 CREATE INDEX IF NOT EXISTS idx_videos_channel ON videos(channel_id);
+-- Videos a refresh asked for and got nothing back (deleted, private, views hidden): when.
+CREATE TABLE IF NOT EXISTS video_checks (
+    video_id TEXT PRIMARY KEY,
+    checked_at TEXT NOT NULL
+);
 -- When a channel's uploads were last collected (channel stats alone don't count).
 CREATE TABLE IF NOT EXISTS channel_uploads (
     channel_id TEXT PRIMARY KEY,
@@ -96,32 +106,120 @@ CHANNEL_COLUMNS = [
 ]  # fmt: skip
 
 
+# How long a write waits for another process's lock (a long read, another collection job)
+BUSY_TIMEOUT_S = 60
+# PRAGMA user_version once every stored time is UTC ISO text: later opens skip the full scan
+TIMES_NORMALISED = 1
+# a stored time exactly as _utc_iso writes it (a space separator, "Z" or another offset is not)
+_UTC_GLOB = "????-??-??T??:??:??*+00:00"
+
+
 class VideoStore:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(self.path)
-        self.conn.executescript(SCHEMA)
+        self.conn = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_S)
+        try:
+            self.conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
+        except sqlite3.OperationalError:
+            # a WAL file on a read-only mount (a collection host's copy in a container) can't
+            # be opened without creating its -shm beside it: read it as it is, unchanging
+            self.conn.close()
+            self.conn = sqlite3.connect(
+                f"{self.path.resolve().as_uri()}?mode=ro&immutable=1", uri=True,
+                timeout=BUSY_TIMEOUT_S,
+            )  # fmt: skip
+        # WAL: readers don't block a collection job's commit, nor it them (it stays set in the
+        # file). A read-only file or one locked right now: the rollback journal, as before.
+        with contextlib.suppress(sqlite3.OperationalError):
+            self.conn.execute("PRAGMA journal_mode=WAL")
+        try:
+            self.conn.executescript(SCHEMA)
+        except sqlite3.OperationalError:
+            self._temporary_schema()
         self._migrate()
 
+    def _temporary_schema(self) -> None:
+        """A read-only (or locked) database made before some tables existed: those tables as
+        empty temporary ones, so reads work (the next open that can write creates them)."""
+        have = {r[0] for r in self.conn.execute("SELECT name FROM sqlite_master")}
+        for stmt in SCHEMA.split(";"):
+            words = stmt.split()
+            if words[:5] == ["CREATE", "TABLE", "IF", "NOT", "EXISTS"] and words[5] not in have:
+                self.conn.execute(stmt.replace("CREATE TABLE", "CREATE TEMP TABLE", 1))
+
     def _migrate(self) -> None:
-        """Add columns introduced after a database was first created."""
+        """Add columns introduced after a database was first created. Each step that writes
+        is skipped while the file is read-only or locked (the next open that can write does it):
+        a read must not fail because a collection job holds the lock."""
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(videos)")}
         if "is_short" not in cols:  # 1 = Short, 0 = not, NULL = not checked yet
-            self.conn.execute("ALTER TABLE videos ADD COLUMN is_short INTEGER")
-            self.conn.commit()
+            with contextlib.suppress(sqlite3.OperationalError), self.conn:
+                self.conn.execute("ALTER TABLE videos ADD COLUMN is_short INTEGER")
         plan_cols = {r[1] for r in self.conn.execute("PRAGMA table_info(plans)")}
         if plan_cols and "trajectory_json" not in plan_cols:
-            self.conn.execute("ALTER TABLE plans ADD COLUMN trajectory_json TEXT")
-            self.conn.commit()
+            with contextlib.suppress(sqlite3.OperationalError), self.conn:
+                self.conn.execute("ALTER TABLE plans ADD COLUMN trajectory_json TEXT")
         # Databases from before channel_stats existed: their one stored row per channel is its
         # only known snapshot.
+        # Only written when needed: opening a store for reading must not take a write lock (a
+        # read-only file, or a collection job holding the lock, would make every command fail).
+        # (a row with every count blank, as a v1 import can leave, is no snapshot: it would
+        # qualify on every open and make each one write)
+        # fmt: off
+        missing = "FROM channels WHERE fetched_at IS NOT NULL AND channel_id NOT IN " \
+                  "(SELECT DISTINCT channel_id FROM channel_stats) AND (subscribers IS NOT " \
+                  "NULL OR channel_views IS NOT NULL OR channel_video_count IS NOT NULL)"
+        # fmt: on
+        if self.conn.execute(f"SELECT EXISTS (SELECT 1 {missing})").fetchone()[0]:
+            with contextlib.suppress(sqlite3.OperationalError), self.conn:
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO channel_stats SELECT channel_id, fetched_at, "
+                    f"subscribers, channel_views, channel_video_count {missing}"
+                )
+        self._normalise_times()
+
+    # tables whose fetched_at older versions stored as given (an offset, a "Z", no zone)
+    _TIMED = ("video_stats", "channel_stats", "channels")
+
+    def _normalise_times(self) -> None:
+        """Rewrite timestamps older versions stored as given into UTC ISO text, once: latest
+        snapshots are picked by MAX(fetched_at) on the text, which orders mixed offsets wrongly.
+        Two rows that turn out to be the same instant are one snapshot: the UTC one is kept.
+        Unreadable values are left (load_dataset skips them). Done once: user_version records
+        it, so later opens don't scan every snapshot."""
+        if self.conn.execute("PRAGMA user_version").fetchone()[0] >= TIMES_NORMALISED:
+            return
+        stale = " UNION ALL ".join(
+            f"SELECT 1 FROM {t} WHERE fetched_at IS NOT NULL AND fetched_at NOT GLOB "
+            f"'{_UTC_GLOB}' AND julianday(fetched_at) IS NOT NULL"
+            for t in self._TIMED
+        )
+        # read-only, or locked by a collection job: next time
+        with contextlib.suppress(sqlite3.OperationalError):
+            if self.conn.execute(f"SELECT EXISTS ({stale})").fetchone()[0]:
+                self._rewrite_times()
+            with self.conn:
+                self.conn.execute(f"PRAGMA user_version = {TIMES_NORMALISED}")
+
+    def _rewrite_times(self) -> None:
         with self.conn:
-            self.conn.execute(
-                "INSERT OR IGNORE INTO channel_stats SELECT channel_id, fetched_at, subscribers, "
-                "channel_views, channel_video_count FROM channels WHERE fetched_at IS NOT NULL "
-                "AND channel_id NOT IN (SELECT DISTINCT channel_id FROM channel_stats)"
-            )
+            for table in self._TIMED:
+                rows = self.conn.execute(
+                    f"SELECT rowid, fetched_at FROM {table} WHERE fetched_at IS NOT NULL AND "
+                    f"fetched_at NOT GLOB '{_UTC_GLOB}'"
+                ).fetchall()
+                for rowid, value in rows:
+                    try:
+                        utc = _utc_iso(value)
+                    except ValueError:
+                        continue
+                    done = self.conn.execute(
+                        f"UPDATE OR IGNORE {table} SET fetched_at = ? WHERE rowid = ?",
+                        (utc, rowid),
+                    ).rowcount
+                    if not done:  # the same instant is already stored in UTC
+                        self.conn.execute(f"DELETE FROM {table} WHERE rowid = ?", (rowid,))
 
     def close(self) -> None:
         self.conn.close()
@@ -142,11 +240,22 @@ class VideoStore:
         snapshot; used for sparse sources (v1 caches) that would otherwise erase richer data.
         """
         n = 0
+        # published_at keeps the earliest: a video made private and public again gets a new
+        # publishedAt, and every earlier snapshot would then be from before it was published
+        earliest = (
+            "published_at=CASE WHEN julianday(videos.published_at) IS NULL OR "
+            "julianday(excluded.published_at) < julianday(videos.published_at) "
+            "THEN excluded.published_at ELSE videos.published_at END"
+        )
         conflict = (
             "ON CONFLICT(video_id) DO NOTHING"
             if keep_existing
             else "ON CONFLICT(video_id) DO UPDATE SET "
-            + ",".join(f"{c}=excluded.{c}" for c in VIDEO_COLUMNS if c != "source")
+            + ",".join(
+                earliest if c == "published_at" else f"{c}=excluded.{c}"
+                for c in VIDEO_COLUMNS
+                if c != "source"
+            )
         )
         with self.conn:
             for rec in records:
@@ -159,11 +268,33 @@ class VideoStore:
                     f"VALUES ({','.join('?' * len(VIDEO_COLUMNS))}) " + conflict,
                     [row[c] for c in VIDEO_COLUMNS],
                 )
+                when = _utc_iso(rec["fetched_at"])
+                near = (
+                    "FROM video_stats WHERE video_id = ? AND fetched_at != ? AND "
+                    "ABS(julianday(fetched_at) - julianday(?)) * 86400 < ?"
+                )
+                args = (rec["video_id"], when, when, SAME_RUN_SECONDS)
+                if self.conn.execute("SELECT 1 " + near, args).fetchone():
+                    # one snapshot per collection run (several charts, a refresh straight after
+                    # a collect): repeats would weight it in training. But a legacy import is
+                    # stamped with its file's time (often "now" after a copy): a real fetch
+                    # beside it replaces it, or the old count would stay the latest
+                    legacy = str(self.conn.execute(
+                        "SELECT source FROM videos WHERE video_id = ?", (rec["video_id"],)
+                    ).fetchone()[0] or "").startswith("legacy:")  # fmt: skip
+                    if keep_existing or not legacy:
+                        n += 1
+                        continue
+                    self.conn.execute("DELETE " + near, args)
+                # a legacy import (keep_existing) never overwrites a snapshot of the same time:
+                # files imported with one --fetched-at, or sharing a checkout's mtime, would
+                # each replace the last one's, and a richer API snapshot too
+                verb = "INSERT OR IGNORE" if keep_existing else "INSERT OR REPLACE"
                 self.conn.execute(
-                    "INSERT OR REPLACE INTO video_stats VALUES (?,?,?,?,?)",
+                    verb + " INTO video_stats VALUES (?,?,?,?,?)",
                     (
                         rec["video_id"],
-                        _utc_iso(rec["fetched_at"]),
+                        when,
                         rec["views"],
                         rec.get("likes"),
                         rec.get("comments"),
@@ -179,9 +310,14 @@ class VideoStore:
                 self.conn.execute(
                     f"INSERT OR REPLACE INTO channels ({','.join(CHANNEL_COLUMNS)}) "
                     f"VALUES ({','.join('?' * len(CHANNEL_COLUMNS))})",
-                    [rec.get(c) for c in CHANNEL_COLUMNS],
-                )
-                if rec.get("fetched_at"):
+                    # fetched_at in UTC, as everywhere (see _normalise_times)
+                    [_utc_iso(rec[c]) if c == "fetched_at" and rec.get(c) else rec.get(c)
+                     for c in CHANNEL_COLUMNS],
+                )  # fmt: skip
+                stats = ("subscribers", "channel_views", "channel_video_count")
+                # a snapshot with no numbers (a v1 record without subscriberCount) would be the
+                # nearest match for some videos and blank their channel stats
+                if rec.get("fetched_at") and any(rec.get(c) is not None for c in stats):
                     self.conn.execute(
                         "INSERT OR REPLACE INTO channel_stats VALUES (?,?,?,?,?)",
                         (
@@ -198,6 +334,29 @@ class VideoStore:
     # ------------------------------------------------------------------ reads
     def video_ids(self) -> list[str]:
         return [r[0] for r in self.conn.execute("SELECT video_id FROM videos")]
+
+    def video_ids_stalest_first(self) -> list[str]:
+        """Video ids, those refreshed longest ago first (never refreshed: first of all), so a
+        refresh cut short by quota carries on where the last one stopped."""
+        # a video the API no longer returns counts as refreshed when it was last asked for:
+        # otherwise it never gets a newer snapshot and every run spends its quota on it first
+        rows = self.conn.execute(
+            # an unreadable time ("NaT") would sort after every real one, as the freshest
+            "SELECT v.video_id, MAX(COALESCE(MAX(CASE WHEN julianday(s.fetched_at) IS NOT NULL "
+            "THEN s.fetched_at END), ''), COALESCE(c.checked_at, '')) "
+            "AS last FROM videos v LEFT JOIN video_stats s USING (video_id) "
+            "LEFT JOIN video_checks c USING (video_id) "
+            "GROUP BY v.video_id ORDER BY last, v.video_id"
+        )
+        return [r[0] for r in rows]
+
+    def mark_checked(self, video_ids: Iterable[str], checked_at: datetime | str) -> None:
+        """Record that a refresh asked for these videos and got no snapshot back."""
+        when = _utc_iso(checked_at)
+        with self.conn:
+            self.conn.executemany(
+                "INSERT OR REPLACE INTO video_checks VALUES (?, ?)", [(v, when) for v in video_ids]
+            )
 
     def thumbnail_urls(self) -> dict[str, str]:
         rows = self.conn.execute(
@@ -291,8 +450,9 @@ class VideoStore:
         snapshot_filter = (
             ""
             if all_snapshots
+            # an unreadable time ("NaT", left by old versions) sorts after every real one
             else "WHERE s.fetched_at = (SELECT MAX(fetched_at) FROM video_stats "
-            "WHERE video_id = s.video_id)"
+            "WHERE video_id = s.video_id AND julianday(fetched_at) IS NOT NULL)"
         )
         sql = f"""
             SELECT v.*, s.fetched_at, s.views, s.likes, s.comments,
@@ -318,6 +478,7 @@ class VideoStore:
         cols = ["subscribers", "channel_views", "channel_video_count"]
         for c in cols:
             snaps[c] = pd.to_numeric(snaps[c], errors="coerce").astype(float)
+        snaps = snaps.dropna(subset=cols, how="all")  # blank snapshots stored by older versions
         left = df[["channel_id", "fetched_at"]].copy()
         left["fetched_at"] = left["fetched_at"].astype("datetime64[ns, UTC]")
         left["_row"] = np.arange(len(df))
@@ -329,8 +490,33 @@ class VideoStore:
             left.sort_values("fetched_at"), snaps, left_on="fetched_at",
             right_on="channel_fetched_at", by="channel_id", direction="nearest",
         ).set_index("_row").sort_index()  # fmt: skip
+        # A snapshot from before the video was published doesn't count it in its totals: take
+        # the channel's first one after publishing instead, when there is one (a trending
+        # video from a channel last refreshed months ago has none, and features.py allows for
+        # a pre-publish total).
+        published = df["published_at"].astype("datetime64[ns, UTC]").to_numpy()
+        early = (matched["channel_fetched_at"].to_numpy() < published) & matched[
+            "channel_fetched_at"
+        ].notna().to_numpy()
+        if early.any():
+            q = pd.DataFrame({"channel_id": df["channel_id"].to_numpy()[early],
+                              "published_at": published[early],
+                              "_row": np.flatnonzero(early)})  # fmt: skip
+            q = q.dropna(subset=["published_at"]).sort_values("published_at")
+            after = pd.merge_asof(
+                q, snaps, left_on="published_at", right_on="channel_fetched_at",
+                by="channel_id", direction="forward",
+            ).set_index("_row")  # fmt: skip
+            after = after[after["channel_fetched_at"].notna()]
+            matched.loc[after.index, cols + ["channel_fetched_at"]] = after[
+                cols + ["channel_fetched_at"]
+            ].to_numpy()
         found = matched["channel_fetched_at"].notna().to_numpy()
-        for c in cols:  # channels with no snapshot keep the channels-table values
+        # Channels with no snapshot keep the channels-table values. A snapshot's blank column
+        # (v1 imports record only subscribers) stays blank rather than borrowing the table's
+        # latest total: add_channel_history subtracts the video's views as of the snapshot's
+        # time, so a later total would count the video's own later views as "other videos".
+        for c in cols:
             df.loc[found, c] = matched.loc[found, c].to_numpy()
         df.loc[found, "channel_fetched_at"] = matched.loc[found, "channel_fetched_at"].to_numpy()
         df["subscribers_at_fetch"] = df["subscribers"]
@@ -351,7 +537,7 @@ class VideoStore:
                 .replace(microsecond=0)
                 .isoformat()
             )
-        records = json.loads(path.read_text())
+        records = json.loads(path.read_text(encoding="utf-8"))
         videos, channels = [], {}
         for r in records:
             videos.append(
@@ -375,9 +561,57 @@ class VideoStore:
                     "subscribers": r.get("subscriberCount") or None,
                     "fetched_at": fetched_at,
                 }
-        # Never overwrite richer channel rows that were collected with the v2 client.
-        existing = set(self.channel_ids())
-        self.upsert_channels(c for cid, c in channels.items() if cid not in existing)
+        # Never overwrite richer channel rows that were collected with the v2 client (they have
+        # an uploads playlist); a row from an earlier legacy import is replaced by a newer one.
+        current = {
+            cid: (playlist, fetched)
+            for cid, playlist, fetched in self.conn.execute(
+                "SELECT channel_id, uploads_playlist, fetched_at FROM channels"
+            )
+        }
+        replace = []
+        for cid, c in channels.items():
+            playlist, fetched = current.get(cid, (None, None))
+            try:
+                older = not fetched or _utc_iso(fetched) < _utc_iso(fetched_at)
+            except ValueError:  # an unreadable stored time ("NaT"): anything is newer
+                older = True
+            if cid not in current or (not playlist and older and c["subscribers"] is not None):
+                replace.append(c)
+        self.upsert_channels(replace)
+        # Every file's subscriber count is a snapshot worth keeping (growth estimates need
+        # more than one), whatever the channels table holds; never over an existing one.
+        with self.conn:
+            self.conn.executemany(
+                "INSERT OR IGNORE INTO channel_stats (channel_id, fetched_at, subscribers) "
+                "VALUES (?,?,?)",
+                [
+                    (cid, _utc_iso(fetched_at), c["subscribers"])
+                    for cid, c in channels.items()
+                    if c["subscribers"] is not None
+                ],  # fmt: skip
+            )
+        # View counts only grow: a legacy snapshot with fewer views than one fetched before its
+        # date is misdated (the file's time is a copy's or checkout's, not the fetch's) and would
+        # become the video's "latest" count. Leave those out.
+        when = _utc_iso(fetched_at)
+        earlier = dict(self.conn.execute(
+            "SELECT video_id, MAX(views) FROM video_stats WHERE fetched_at <= ? GROUP BY video_id",
+            (when,),
+        ).fetchall())  # fmt: skip
+        # ...and one with more views than a snapshot fetched after it, the other way round
+        later = dict(self.conn.execute(
+            "SELECT video_id, MIN(views) FROM video_stats WHERE fetched_at >= ? GROUP BY video_id",
+            (when,),
+        ).fetchall())  # fmt: skip
+        videos = [
+            v for v in videos
+            if v["views"] is None or (
+                (earlier.get(v["video_id"]) is None
+                 or float(v["views"]) >= float(earlier[v["video_id"]]))
+                and (later.get(v["video_id"]) is None
+                     or float(v["views"]) <= float(later[v["video_id"]])))
+        ]  # fmt: skip
         return self.upsert_videos(videos, source=f"legacy:{path.name}", keep_existing=True)
 
 
@@ -401,23 +635,35 @@ def subscribers_at_publish(df: pd.DataFrame, snaps: pd.DataFrame) -> pd.Series:
     snaps = snaps[snaps["subscribers"] > 0]
     day = np.timedelta64(1, "D")
     epoch = pd.Timestamp(0, tz="UTC")
+    # each channel's rows, found once (a scan of the frame per channel was channels x rows)
+    known = df["subscribers"].notna().to_numpy()
+    positions = {c: p[known[p]] for c, p in df.groupby("channel_id", sort=False).indices.items()}
     for channel, group in snaps.groupby("channel_id"):
         t = ((group["channel_fetched_at"] - epoch) / day).to_numpy(float)
         y = np.log(group["subscribers"].to_numpy(float))
         span = t[-1] - t[0]
         if not channel or span < MIN_GROWTH_SPAN_DAYS:
             continue
-        rows = (df["channel_id"] == channel).to_numpy()
-        if not rows.any():
+        # a channel that has since hidden its count stays unknown (NaN, the model's missing
+        # flag), not an estimate from its old visible snapshots
+        rows = positions.get(channel, np.empty(0, dtype=int))
+        if not len(rows):
             continue
-        tp = ((df.loc[rows, "published_at"] - epoch) / day).to_numpy(float)
+        tp = ((df["published_at"].iloc[rows] - epoch) / day).to_numpy(float)
         rate = np.clip((y[-1] - y[0]) / span, -MAX_GROWTH_PER_DAY, MAX_GROWTH_PER_DAY)
         before = np.clip(tp - t[0], -MAX_EXTRAPOLATION_DAYS, 0)
         after = np.clip(tp - t[-1], 0, MAX_EXTRAPOLATION_DAYS)
         cap = np.log(MAX_EXTRAPOLATED_FACTOR)
         est = np.interp(tp, t, y)  # flat outside the snapshots ...
+        # Between two snapshots, rise (or fall) from the last one before publishing at most as
+        # fast as MAX_GROWTH_PER_DAY: a later snapshot includes the subscribers the video itself
+        # brought in, and a viral upload would otherwise raise its own input.
+        k = np.clip(np.searchsorted(t, tp, side="right") - 1, 0, len(t) - 1)
+        within = (tp > t[0]) & (tp < t[-1])
+        step = MAX_GROWTH_PER_DAY * np.maximum(tp - t[k], 0)
+        est = np.where(within, np.clip(est, y[k] - step, y[k] + step), est)
         est = est + np.clip(rate * (before + after), -cap, cap)  # ... plus bounded growth
-        out[rows] = np.exp(est).round()
+        out.iloc[rows] = np.exp(est).round()
     return out
 
 
@@ -426,6 +672,8 @@ def _utc_iso(value: Any) -> str:
     only orders correctly when every value has the same offset (a user-typed
     ``import-legacy --fetched-at`` may not)."""
     ts = pd.Timestamp(value)
+    if pd.isna(ts):  # stored as "NaT", which sorts after every real time as the latest
+        raise ValueError(f"missing or unreadable timestamp: {value!r}")
     ts = ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC")
     return ts.isoformat()
 

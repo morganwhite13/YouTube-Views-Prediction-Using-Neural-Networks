@@ -15,9 +15,9 @@ START = datetime(2030, 1, 7, 6, tzinfo=timezone.utc)
 class GapModel:
     """A stand-in model: every hour is equal and views grow with the gap until 7 days."""
 
-    def publish_times(self, video, timezone_name="UTC", start=None):
+    def publish_times(self, video, timezone_name="UTC", start=None, days=7):
         day0 = start.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
-        slots = [day0 + timedelta(hours=h) for h in range(7 * 24)]
+        slots = [day0 + timedelta(hours=h) for h in range(days * 24)]
         return pd.DataFrame(
             {
                 "weekday": [t.strftime("%A") for t in slots],
@@ -76,7 +76,7 @@ def test_calendar_with_a_real_model_and_cli(trained, tmp_path):
     src = tmp_path / "planned.csv"
     src.write_text("title,subscribers\nA video,1000\nAnother video,1000\n")
     out = tmp_path / "calendar.csv"
-    args = ["calendar", str(src), "--min-gap", "2", "--last-upload", "2030-01-01",
+    args = ["calendar", str(src), "--min-gap", "2", "--last-upload", "2020-01-01",
             "-m", str(trained[0]), "--out", str(out)]  # fmt: skip
     r = CliRunner().invoke(app, args)
     assert r.exit_code == 0, r.output
@@ -112,8 +112,8 @@ def test_calendar_gaps_are_between_the_scheduled_uploads():
     class HourModel(GapModel):
         """Each video has a different best hour, so the two can't be confused."""
 
-        def publish_times(self, video, timezone_name="UTC", start=None):
-            grid = super().publish_times(video, timezone_name, start)
+        def publish_times(self, video, timezone_name="UTC", start=None, days=7):
+            grid = super().publish_times(video, timezone_name, start, days)
             best = 3 if video.title == "early" else 21
             grid["median"] = 1000.0 + (grid["hour"] == best)
             return grid

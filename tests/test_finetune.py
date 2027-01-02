@@ -107,5 +107,6 @@ def test_fine_tuning_follows_the_training_target(monkeypatch, synthetic_df):
     monkeypatch.setattr(text.FineTunedSentenceEncoder, "fit", spy)
     FeatureBuilder(text_encoder="sbert-ft", image_encoder="none", target="likes").fit(df)
     y = seen["targets"]
-    assert np.isfinite(y).all() and (y[np.isnan(df["likes"].to_numpy())] == 0).all()
+    hidden = np.isnan(df["likes"].to_numpy())
+    assert np.isfinite(y[~hidden]).all() and np.isnan(y[hidden]).all()  # unknown, not "average"
     text._MODEL_CACHE.clear()

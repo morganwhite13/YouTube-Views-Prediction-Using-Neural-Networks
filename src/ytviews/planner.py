@@ -16,7 +16,7 @@ import base64
 import html
 import json
 from dataclasses import asdict, dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from itertools import combinations
 from pathlib import Path
 from typing import Any
@@ -24,13 +24,14 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from .predictor import Prediction, Predictor, VideoInput
+from .predictor import Prediction, Predictor, VideoInput, _pinned
 from .report_html import CSS, FONTS, _fmt_views
 from .suggest import suggest_titles
 
+PAIR_TITLES = 5  # titles tried with every thumbnail
 OPTION_LEVER = {"title": "title", "thumbnail_path": "thumbnail", "published_at": "publish time"}
 LEVERS = {"title text": "title", "title style": "title", "thumbnail": "thumbnail",
-          "publish time": "publish time"}  # fmt: skip
+          "thumbnail text vs title": "title", "publish time": "publish time"}  # fmt: skip
 
 
 @dataclass
@@ -47,13 +48,23 @@ class Plan:
     target: str = "views"
     uplift_explanation: Any = None  # explain.Explanation of best relative to the draft
     skip_cost: dict[str, float] | None = None  # lever -> best / (best without that change)
+    # ``best`` with the gap since the last upload as it will be at its publish time (``best``
+    # keeps the draft's, so slots compare as slots): what a recorded plan is reviewed against
+    best_as_published: VideoInput | None = None
 
     def uplift_by_lever(self) -> pd.DataFrame:
         """How much of the uplift each change accounts for (exact Shapley, multiplicative)."""
         if self.uplift_explanation is None:
             return pd.DataFrame(columns=["lever", "factor"])
         eff = self.uplift_explanation.effects
-        lever = eff["group"].map(LEVERS).fillna("other")
+        levers = dict(LEVERS)
+        # the thumbnail's text against the title moves with either: credited to the one that
+        # changed (the title when both did), not to a title left as it was
+        if self.best.title == self.draft.title and self.best.thumbnail_path != (
+            self.draft.thumbnail_path
+        ):
+            levers["thumbnail text vs title"] = "thumbnail"
+        lever = eff["group"].map(levers).fillna("other")
         out = eff.groupby(lever)["log_effect"].sum()
         out = out[out.abs() > 1e-6].sort_values(ascending=False)
         skip = self.skip_cost or {}
@@ -73,12 +84,14 @@ class Plan:
     def top_slots(self) -> pd.DataFrame:
         return self.slots.sort_values("median", ascending=False).head(5)
 
-    def changes(self) -> list[str]:
+    def changes(self, names: dict[str, str] | None = None) -> list[str]:
+        """What to change, in words; ``names`` maps thumbnail paths to the names the user
+        knows them by (uploads are saved under temporary names)."""
         out = []
         if self.best.title != self.draft.title:
             out.append(f'Use the title "{self.best.title}"')
         if self.best.thumbnail_path and self.best.thumbnail_path != self.draft.thumbnail_path:
-            out.append(f"Use the thumbnail {Path(self.best.thumbnail_path).name}")
+            out.append(f"Use the thumbnail {_display(self.best.thumbnail_path, names)}")
         if self.best.published_at is not None and self.best.published_at != self.draft.published_at:
             local = self.best.published_at
             out.append(f"Publish on {local:%A %d %b} at {local:%H:%M} ({self.timezone})")
@@ -91,24 +104,37 @@ class Plan:
             return d
 
         records = self.slots.assign(published_at=self.slots["published_at"].astype(str))
-        return {
-            "target": self.target,
-            "draft": video(self.draft),
-            "draft_prediction": self.draft_prediction.as_dict(),
-            "best": video(self.best),
-            "best_prediction": self.best_prediction.as_dict(),
-            "uplift": self.uplift,
-            "changes": self.changes(),
-            "uplift_by_lever": self.uplift_by_lever().to_dict(orient="records"),
-            "explanation": self.explanation.effects.to_dict(orient="records"),
-            "titles": self.titles.to_dict(orient="records"),
-            "thumbnails": None
-            if self.thumbnails is None
-            else self.thumbnails.to_dict(orient="records"),
-            "top_slots": records.sort_values("median", ascending=False)
-            .head(5)
-            .to_dict(orient="records"),
-        }
+        return _finite(
+            {
+                "target": self.target,
+                "draft": video(self.draft),
+                "draft_prediction": self.draft_prediction.as_dict(),
+                "best": video(self.best),
+                "best_prediction": self.best_prediction.as_dict(),
+                "uplift": self.uplift,
+                "changes": self.changes(),
+                "uplift_by_lever": self.uplift_by_lever().to_dict(orient="records"),
+                "explanation": self.explanation.effects.to_dict(orient="records"),
+                "titles": self.titles.to_dict(orient="records"),
+                "thumbnails": None
+                if self.thumbnails is None
+                else self.thumbnails.to_dict(orient="records"),
+                "top_slots": records.sort_values("median", ascending=False)
+                .head(5)
+                .to_dict(orient="records"),
+            }
+        )
+
+
+def _finite(x: Any) -> Any:
+    """NaN and infinities as None: strict JSON (the API, ``--json``) has no NaN."""
+    if isinstance(x, dict):
+        return {k: _finite(v) for k, v in x.items()}
+    if isinstance(x, list):
+        return [_finite(v) for v in x]
+    if isinstance(x, float | np.floating) and not np.isfinite(x):
+        return None
+    return x
 
 
 def make_plan(
@@ -121,6 +147,19 @@ def make_plan(
     use_llm: bool = False,
     client: Any = None,
 ) -> Plan:
+    # the draft's gap since the last upload, kept for every version: a different publish time
+    # then changes only the hour and day, and the uplift credits it to "publish time"
+    # one "now" for every prediction below: an undated draft's versions would otherwise each
+    # be scored at their own moment, and a minute or hour boundary would rank them by timing
+    from zoneinfo import ZoneInfo
+
+    if video.published_at is not None and video.published_at.tzinfo is None:
+        # a naive time is local, as publish_times reads it
+        video = replace(video, published_at=video.published_at.replace(
+            tzinfo=ZoneInfo(timezone_name)))  # fmt: skip
+    given_as_of = video.as_of
+    raw = _pinned(video)
+    video = raw.with_fixed_gap()
     draft_pred = predictor.predict(video)[0]
     explanation = predictor.explain(video)
 
@@ -131,11 +170,30 @@ def make_plan(
     ranked_thumbs = None
     candidates = list(dict.fromkeys([t for t in [video.thumbnail_path, *(thumbnails or [])] if t]))
     if candidates and predictor.features.uses_thumbnails:
+        # titles and thumbnails interact in the network: pick the best pair among the top
+        # titles, not the best thumbnail for the title that was best with the draft's one
+        top = list(titles["title"].head(PAIR_TITLES))
+        pair = predictor.compare_grid(video, top, candidates).iloc[0]
+        options = {"title": str(pair["title"]), "thumbnail_path": str(pair["thumbnail"])}
+        improved = replace(video, **options)
         ranked_thumbs = predictor.compare_thumbnails(improved, candidates)
-        options["thumbnail_path"] = str(ranked_thumbs.iloc[0]["thumbnail"])
-        improved = replace(improved, thumbnail_path=options["thumbnail_path"])
 
-    slots = predictor.publish_times(improved, timezone_name)
+    # the slots start from the pinned now (a given as_of may be an old snapshot's: then from
+    # the real clock, as before), so the grid's first day and the predictions agree
+    start = raw.as_of if given_as_of is None else None
+    if video.published_at is not None and video.published_at > raw._now():
+        # a draft dated ahead: its week, not the coming one (scored with that date's gap)
+        day = video.published_at.astimezone(ZoneInfo(timezone_name)).replace(
+            hour=0, minute=0, second=0, microsecond=0)  # fmt: skip
+        start = day - timedelta(hours=1)  # the grid starts after start's hour: at midnight
+
+    def slot_grid(version: VideoInput) -> pd.DataFrame:
+        grid = predictor.publish_times(version, timezone_name, start=start)
+        # a draft dated later today: its day's hours already gone are no slot to recommend
+        ahead = grid[grid["published_at"] > pd.Timestamp(raw._now())]
+        return (ahead if len(ahead) else grid).reset_index(drop=True)
+
+    slots = slot_grid(improved)
     best_slot = slots.loc[slots["median"].idxmax()]
     options["published_at"] = best_slot["published_at"].to_pydatetime()
 
@@ -147,22 +205,34 @@ def make_plan(
     preds = predictor.predict(versions)
     i = max(range(len(preds)), key=lambda j: (preds[j].median, -len(subsets[j])))
     best, best_pred = (video, draft_pred) if not subsets[i] else (versions[i], preds[i])
+    # the tables describe the version recommended: the search may have kept the draft's
+    # title or thumbnail, and then the pair they were ranked with isn't the plan
+    kept = replace(video, title=best.title, thumbnail_path=best.thumbnail_path)
+    if (kept.title, kept.thumbnail_path) != (improved.title, improved.thumbnail_path):
+        if ranked_thumbs is not None:
+            ranked_thumbs = predictor.compare_thumbnails(replace(video, title=best.title),
+                                                         candidates)  # fmt: skip
+        slots = slot_grid(kept)
     skip_cost = {}
     for key in subsets[i]:
         without = {k: v for k, v in subsets[i].items() if k != key}
         j = subsets.index(without)
         skip_cost[OPTION_LEVER[key]] = (best_pred.median + 1) / (preds[j].median + 1)
     uplift = predictor.explain(best, reference=video) if best is not video else None
+    # the gap fixed for its own publish time; the "now" left as given, so a review dates an
+    # undated plan by when it was made, as before
+    as_published = replace(best, days_since_last_upload=raw.days_since_last_upload)
+    as_published = replace(as_published.with_fixed_gap(), as_of=given_as_of)
     return Plan(
         video, draft_pred, explanation, titles, ranked_thumbs, slots, best, best_pred,
-        timezone_name, predictor.target, uplift, skip_cost,
+        timezone_name, predictor.target, uplift, skip_cost, as_published,
     )  # fmt: skip
 
 
 # --------------------------------------------------------------------------- HTML
 
 
-def _thumb_tag(path: str | None) -> str:
+def _thumb_tag(path: str | None, names: dict[str, str] | None = None) -> str:
     if not path:
         return ""
     p = Path(path)
@@ -174,7 +244,7 @@ def _thumb_tag(path: str | None) -> str:
         return ""
     mime = "image/png" if data[:4] == b"\x89PNG" else "image/jpeg"
     return (
-        f'<img alt="{html.escape(p.name)}" src="data:{mime};base64,'
+        f'<img alt="{html.escape(_display(path, names))}" src="data:{mime};base64,'
         f'{base64.b64encode(data).decode()}" style="width:100%;max-width:320px;'
         'border-radius:6px;display:block">'
     )
@@ -193,14 +263,18 @@ td.t { white-space: normal; text-align: left; min-width: 200px; }
 """
 
 
-def plan_html(plan: Plan) -> str:
+def _display(path: str, names: dict[str, str] | None) -> str:
+    return (names or {}).get(str(path)) or Path(path).name
+
+
+def plan_html(plan: Plan, names: dict[str, str] | None = None) -> str:
     unit = plan.target
     d, b = plan.draft_prediction, plan.best_prediction
 
     def card(label: str, video: VideoInput, pred: Prediction, cls: str = "") -> str:
         return (
             f'<div class="card {cls}"><span class="eyebrow">{label}</span>'
-            f"{_thumb_tag(video.thumbnail_path)}"
+            f"{_thumb_tag(video.thumbnail_path, names)}"
             f"<strong>{html.escape(video.title)}</strong>"
             f'<span class="big">~{_fmt_views(pred.median)}</span>'
             f'<span class="sub">{unit} after {video.age_days:g} days · range '
@@ -219,7 +293,7 @@ def plan_html(plan: Plan) -> str:
     thumbs = ""
     if plan.thumbnails is not None:
         rows = "".join(
-            f'<tr><td class="t">{html.escape(Path(r.thumbnail).name)}</td>'
+            f'<tr><td class="t">{html.escape(_display(r.thumbnail, names))}</td>'
             f"<td>{_fmt_views(r.median)}</td><td>{r.vs_best:.0%}</td></tr>"
             for r in plan.thumbnails.itertuples()
         )
@@ -232,7 +306,7 @@ def plan_html(plan: Plan) -> str:
         f"<tr><td>{r.weekday}</td><td>{r.hour:02d}:00</td><td>{_fmt_views(r.median)}</td></tr>"
         for r in plan.top_slots.itertuples()
     )
-    changes = "".join(f"<li>{html.escape(c)}</li>" for c in plan.changes())
+    changes = "".join(f"<li>{html.escape(c)}</li>" for c in plan.changes(names))
     levers = plan.uplift_by_lever()
     lever_rows = "".join(
         f"<tr><td>{html.escape(r.lever)}</td><td>×{r.factor:.2f}</td><td>"
@@ -258,6 +332,8 @@ def plan_html(plan: Plan) -> str:
     )
     created = datetime.now(timezone.utc).strftime("%d %B %Y")
     return f"""<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
 <title>Video Plan</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -312,10 +388,12 @@ def schedule(
 ) -> pd.DataFrame:
     """Spread several planned videos over the coming days, at most one upload per day.
 
-    Each video gets its best hour on each candidate day, then the days are assigned to
-    maximise the total predicted log-views (an exact assignment, not first come first served).
-    The horizon grows to one day per video if there are more videos than ``days``. The model
-    does not know about one upload stealing views from another; "one per day" is the guard.
+    Each video gets its best hour on each candidate day, scored with the gap since the
+    channel's last upload as it will be then, and the days are assigned to maximise the total
+    predicted views (an exact assignment, not first come first served). The horizon grows to
+    one day per video if there are more videos than ``days``. The other planned videos don't
+    count as uploads here, neither for the gap nor for stealing views ("one per day" is the
+    guard); :func:`calendar` plans with the gaps between them.
     """
     from scipy.optimize import linear_sum_assignment
 
@@ -323,23 +401,39 @@ def schedule(
         raise ValueError("no videos to schedule")
     n_days = max(days, len(videos))
     weeks = -(-n_days // 7)
+    # read the clock once: if midnight passed between videos, their day indexes would name
+    # different dates and two videos could land on one day
+    start = start or datetime.now(timezone.utc)
+    if start.tzinfo is None:  # a naive start is local time, as publish_times (and calendar)
+        from zoneinfo import ZoneInfo  # read it; the gaps and "now" would read it as UTC
+
+        start = start.replace(tzinfo=ZoneInfo(timezone_name))
     grids = []
     for video in videos:
-        parts = []
-        for w in range(weeks):
-            s = (start or datetime.now(timezone.utc)) + pd.Timedelta(days=7 * w)
-            parts.append(predictor.publish_times(video, timezone_name, start=s))
-        grid = pd.concat(parts).sort_values("published_at").reset_index(drop=True)
+        # one call over local calendar days: stepping weeks in absolute time could land a
+        # week on the wrong local date across a daylight-saving change
+        grid = predictor.publish_times(video, timezone_name, start=start, days=7 * weeks)
+        grid = grid.sort_values("published_at").reset_index(drop=True)
         dates = grid["published_at"].map(lambda t: t.date())  # local calendar day of each slot
         grid["day"] = [(d - dates.iloc[0]).days for d in dates]
         grids.append(grid[grid["day"] < n_days])
     best = [g.loc[g.groupby("day")["median"].idxmax()].set_index("day") for g in grids]
-    value = np.array([np.log1p(b["median"].reindex(range(n_days)).to_numpy()) for b in best])
+    # the grids hold the gap at their first slot; a video put on day 6 waits 6 more days
+    # (a gap given outright is the gap as of start: it grows the same way)
+    for i, b in enumerate(best):
+        v = videos[i] if videos[i].as_of is not None else replace(videos[i], as_of=start)
+        versions = [replace(_gap_at(v, t, start), published_at=t) for t in b["published_at"]]
+        b["median"] = [p.median for p in predictor.predict(versions)]
+    # most total views (as calendar): a sum of log-views would trade a big video's views
+    # for a small one's
+    value = np.array([b["median"].reindex(range(n_days)).fillna(-np.inf).to_numpy()
+                      for b in best])  # fmt: skip
+    value[~np.isfinite(value)] = -1e18
     rows, cols = linear_sum_assignment(-value)
     out = []
     for i, d in zip(rows, cols, strict=True):
         slot = best[i].loc[d]
-        own_best = grids[i]["median"].max()
+        own_best = best[i]["median"].max()
         out.append({
             "title": videos[i].title,
             "published_at": slot["published_at"],
@@ -351,7 +445,19 @@ def schedule(
     return pd.DataFrame(out).sort_values("published_at").reset_index(drop=True)
 
 
+def _gap_at(video: VideoInput, t: datetime, start: datetime) -> VideoInput:
+    """``video`` with its gap since the last upload as it will be when published at ``t``."""
+    if video.days_since_last_upload is None:
+        return video.with_fixed_gap(t)
+    start = start if start.tzinfo else start.replace(tzinfo=timezone.utc)
+    waited = max((t - start).total_seconds() / 86400.0, 0.0)
+    return replace(video, days_since_last_upload=float(video.days_since_last_upload) + waited)
+
+
 MAX_CALENDAR_VIDEOS = 8  # the exact search below grows as 2^n
+# Step 2 scores every (video, day, previous video, previous day) pair: n^2 x days^2 inputs.
+# 60 days of 8 videos is ~200k predictions; a year would be millions.
+MAX_CALENDAR_DAYS = 60
 
 
 def calendar(
@@ -369,8 +475,9 @@ def calendar(
     Unlike :func:`schedule`, the gap between uploads is part of the prediction (the model's
     days-since-last-upload feature): each video is scored with the gap from the upload before it
     in the calendar, the first one with the gap from ``last_upload`` (the channel's latest
-    published video). Uploads are at least ``min_gap_days`` calendar days apart. The search is
-    exact (dynamic programming over which videos are placed and which video went out last, on
+    video; one already scheduled for later works too: the plan starts after it). Uploads,
+    that one included, are at least ``min_gap_days`` calendar days apart. The search is exact
+    (dynamic programming over which videos are placed and which video went out last, on
     which day), so every gap is measured between the two uploads' scheduled times; up to
     :data:`MAX_CALENDAR_VIDEOS` videos. Hours are each video's best hour on each day.
     """
@@ -382,7 +489,16 @@ def calendar(
     if min_gap_days < 1:
         raise ValueError("min_gap_days must be at least 1")
     n_days = max(days, (n - 1) * min_gap_days + 1)
+    if n_days > MAX_CALENDAR_DAYS:
+        raise ValueError(
+            f"plan over at most {MAX_CALENDAR_DAYS} days ({n} videos at least {min_gap_days} "
+            f"days apart need {n_days}); plan the first few videos, then the rest later"
+        )
     now = start or datetime.now(timezone.utc)
+    if now.tzinfo is None:  # a naive start is local time, as publish_times reads it
+        from zoneinfo import ZoneInfo
+
+        now = now.replace(tzinfo=ZoneInfo(timezone_name))
     if last_upload is not None and last_upload.tzinfo is None:  # a local time, like the plan
         from zoneinfo import ZoneInfo
 
@@ -392,10 +508,8 @@ def calendar(
     weeks = -(-n_days // 7)
     slots = []  # slots[i][d] = (published_at, weekday, hour)
     for video in videos:
-        parts = [predictor.publish_times(video, timezone_name,
-                                         start=now + pd.Timedelta(days=7 * w))
-                 for w in range(weeks)]  # fmt: skip
-        grid = pd.concat(parts).sort_values("published_at").reset_index(drop=True)
+        grid = predictor.publish_times(video, timezone_name, start=now, days=7 * weeks)
+        grid = grid.sort_values("published_at").reset_index(drop=True)
         dates = grid["published_at"].map(lambda t: t.date())
         grid["day"] = [(d - dates.iloc[0]).days for d in dates]
         grid = grid[grid["day"] < n_days]
@@ -416,9 +530,20 @@ def calendar(
 
     keys, inputs = [], []
     for j, video in enumerate(videos):
+        # ages and counts as of the plan's start, as step 1 read them (not the real clock)
+        video = video if video.as_of is not None else replace(video, as_of=now)
         for e in range(nd):
             t = when(j, e)
-            first = gap(t, last_upload) if last_upload is not None else video.days_since_last_upload
+            # a gap given outright is the gap as of the plan's start: it grows with the wait,
+            # as schedule reads it (else waiting would cost nothing)
+            first = (
+                gap(t, last_upload) if last_upload is not None
+                else None if video.days_since_last_upload is None
+                else float(video.days_since_last_upload) + max(gap(t, now), 0.0)
+            )  # fmt: skip
+            if last_upload is not None and (t.date() - last_upload.astimezone(t.tzinfo).date()
+                                            ).days < min_gap_days:  # fmt: skip
+                continue  # spaced from the channel's last (or already scheduled) upload too
             keys.append((j, e, -1, -1))
             inputs.append(replace(video, published_at=t, days_since_last_upload=first))
             for k in range(n):
@@ -429,17 +554,20 @@ def calendar(
                         g = gap(t, when(k, d))
                         keys.append((j, e, k, d))
                         inputs.append(replace(video, published_at=t, days_since_last_upload=g))
+    if not inputs:
+        raise ValueError(f"no day in the {n_days} days is {min_gap_days}+ days after the last "
+                         "upload; plan over more days")  # fmt: skip
     preds = predictor.predict(inputs)
     pred_of = dict(zip(keys, preds, strict=True))
     first_score = np.full((n, nd), -np.inf)
     pair_score = np.full((n, nd, n, nd), -np.inf)  # [j, e, k, d]
     for (j, e, k, d), p in pred_of.items():
         if k < 0:
-            first_score[j, e] = np.log1p(p.median)
+            first_score[j, e] = p.median
         else:
-            pair_score[j, e, k, d] = np.log1p(p.median)
+            pair_score[j, e, k, d] = p.median
 
-    # 3. exact search over (videos placed, last day, last video): best total log views
+    # 3. exact search over (videos placed, last day, last video): most total views
     size = 1 << n
     best = np.full((size, nd, n), -np.inf)
     back = np.full((size, nd, n, 2), -1, dtype=np.int64)  # previous (day, video)
@@ -508,14 +636,16 @@ def thumbnail_tips(
     learned which thumbnails tend to go with more views on the data it was trained on; that
     is a correlation, so treat a small gain as a hint, not a promise.
     """
-    from PIL import Image, ImageEnhance
+    from PIL import Image, ImageEnhance, ImageOps
 
     if not predictor.features.uses_thumbnails:
         raise ValueError("this model was trained without thumbnails")
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     with Image.open(thumbnail) as img:
-        original = img.convert("RGB")
+        # upright, as the encoders read the original (a phone photo's EXIF orientation):
+        # the edits are saved without the tag, so they'd be scored and shown sideways
+        original = ImageOps.exif_transpose(img).convert("RGB")
     paths = {"original": str(thumbnail)}
     for name, steps in THUMBNAIL_EDITS:
         edited = original
@@ -552,8 +682,17 @@ def record_plan(
     With ``predictor`` the plan's whole predicted trajectory is stored too, and reviews use it
     instead of re-predicting with whatever model is current.
     """
+    if plan.target != "views":  # reviews compare real views with the predicted range
+        raise ValueError(
+            f"only plans for views can be recorded (this one predicts {plan.target}); make it "
+            "with a views model"
+        )
     p = plan.best_prediction
     best = plan.best
+    if plan.best_as_published is not None:
+        best = plan.best_as_published  # reviewed against what the video will really have
+        if predictor is not None:
+            p = predictor.predict(best)[0]
     if best.thumbnail_path:  # a review may run from another folder
         best = replace(best, thumbnail_path=str(Path(best.thumbnail_path).resolve()))
     trajectory = None
@@ -654,7 +793,9 @@ def review_plans(predictor: Predictor | None, store: Any, latest: pd.DataFrame) 
                                 _interpolate(json.loads(trajectory), age), strict=True),
                             source="when planned")  # fmt: skip
             elif predictor is not None:
-                at_age = replace(planned, age_days=age,
+                # the plan's recent uploads are as of when it was made, not today
+                made = planned.as_of or pd.Timestamp(row.created_at).to_pydatetime()
+                at_age = replace(planned, age_days=age, as_of=made,
                                  published_at=v["published_at"].to_pydatetime())  # fmt: skip
                 to_predict.append((len(rows), at_age))
             else:

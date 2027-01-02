@@ -14,7 +14,11 @@ from sklearn.model_selection import GroupShuffleSplit
 
 from .blend import BlendedRegressor  # noqa: F401  (moved; imported from here before)
 from .features import NUMERIC_FEATURES
+from .intervals import check_quantiles, widen
 from .model import ViewsNet, pinball_loss
+
+# a target whose std is below this share of its mean (or of 1) is constant, not scaled by it
+MIN_TARGET_STD = 1e-4
 
 
 @dataclass
@@ -35,6 +39,9 @@ class TrainConfig:
     growth_head: bool = True  # age enters only through a monotone growth curve
     launch_curve: bool = True  # add a launch term to the growth curve (needs age_stats)
     quantiles: tuple[float, ...] = field(default=(0.1, 0.5, 0.9))
+
+    def __post_init__(self) -> None:
+        self.quantiles = check_quantiles(self.quantiles)
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -103,7 +110,17 @@ class NeuralRegressor:
         cfg = self.config
         y = np.asarray(y, dtype=np.float32)
         real = np.ones(len(y), bool) if augmented is None else ~np.asarray(augmented, bool)
-        self.y_mean, self.y_std = float(y[real].mean()), float(y[real].std() or 1.0)
+        if augmented is not None and groups is None:
+            # each row its own group: a copy could train while its original validates, so
+            # early stopping and the intervals would be judged on inputs already seen
+            raise ValueError("fit(augmented=...) needs groups that tie each copy to its original")
+        if not real.any():
+            raise ValueError("no real (non-augmented) rows to fit on")
+        self.y_mean, self.y_std = float(y[real].mean()), float(y[real].std())
+        # a constant target's float32 std is rounding noise (about 1e-6), not a scale: the
+        # standardised target would be noise at +-1 and the launch term scaled by ~1e6
+        if not self.y_std > MIN_TARGET_STD * max(1.0, abs(self.y_mean)):
+            self.y_std = 1.0
         y_std = (y - self.y_mean) / self.y_std
         if cfg.launch_curve and cfg.growth_head and self.age_stats is not None:
             self.model_kwargs["launch"] = {
@@ -112,6 +129,11 @@ class NeuralRegressor:
                 "y_std": self.y_std,
             }
         groups = np.arange(len(y)) if groups is None else np.asarray(groups)
+        if len(np.unique(groups[real])) < 2:
+            raise ValueError(
+                "training needs at least 2 videos (or channels, with a channel split): one "
+                "to learn from and one to stop and calibrate on"
+            )
         weight = np.where(real, 1.0, cfg.augmented_weight).astype(np.float32)
 
         self.members, self.history = [], []
@@ -121,6 +143,12 @@ class NeuralRegressor:
             splitter = GroupShuffleSplit(n_splits=1, test_size=cfg.val_fraction, random_state=seed)
             tr, va = next(splitter.split(y, groups=groups))
             va = va[real[va]]
+            if len(tr) < 2:  # every batch needs 2 rows: the member would never be trained
+                raise ValueError(f"member {k + 1}'s training split has {len(tr)} row(s); "
+                                 "training needs more videos")  # fmt: skip
+            if not len(va):  # every held-out row a copy: nothing real to stop or calibrate on
+                raise ValueError("the validation split holds no real rows; pass groups that "
+                                 "tie each augmented copy to its original")  # fmt: skip
             member, info = self._fit_member(inputs, y_std, weight, tr, va, seed)
             self.members.append(member)
             self.history.append(info)
@@ -129,6 +157,12 @@ class NeuralRegressor:
                     f"  member {k + 1}/{cfg.ensemble}: best epoch {info['best_epoch']}, "
                     f"val MAE {info['val_mae']:.3f} (log views)"
                 )
+            # Scored per member on its own validation rows, which also chose its best epoch
+            # (errors a little small) and which it predicts alone, not averaged with the rest
+            # (errors a little large). A calibration set held out from every member and scored
+            # on the average was measured instead (10% of videos, README data, two seeds): the
+            # members, trained on less, got worse (network MAE 0.505/0.511 -> 0.520/0.517) and
+            # coverage no steadier (86/87% -> 83/87%; the blend 88/88% -> 84/89%). Kept as is.
             q = self._predict_member(member, _to_tensors(inputs, va))
             conformity.append(np.maximum(q[:, 0] - y[va], y[va] - q[:, -1]))
 
@@ -153,7 +187,7 @@ class NeuralRegressor:
             order = rng.permutation(tr)
             for start in range(0, len(order), cfg.batch_size):
                 idx = order[start : start + cfg.batch_size]
-                if len(idx) < 2:  # skip a trailing batch of one
+                if len(idx) < 2 or not weight[idx].any():  # one row, or all weighted 0 (0/0)
                     continue
                 pred = model(_to_tensors(inputs, idx))
                 loss = pinball_loss(
@@ -174,6 +208,11 @@ class NeuralRegressor:
                 best = (val_loss, epoch, copy.deepcopy(model.state_dict()))
             elif epoch - best[1] >= cfg.patience:
                 break
+        if best[2] is None:  # every validation loss was NaN: NaN inputs, or training diverged
+            raise ValueError(
+                "training never reached a finite validation loss (check the data for NaN or "
+                "infinite values, or lower the learning rate)"
+            )
         model.load_state_dict(best[2])
         model.eval()
         with torch.no_grad():
@@ -191,9 +230,7 @@ class NeuralRegressor:
         x = _to_tensors(inputs)
         q = np.mean([self._predict_member(m, x) for m in self.members], axis=0)
         if calibrated:
-            m = self.quantiles.index(0.5)
-            q[:, 0] = np.minimum(q[:, 0] - self.interval_offset, q[:, m])
-            q[:, -1] = np.maximum(q[:, -1] + self.interval_offset, q[:, m])
+            widen(q, self.quantiles.index(0.5), self.interval_offset)
         return q
 
     def predict(self, inputs: dict[str, np.ndarray]) -> np.ndarray:
@@ -209,17 +246,20 @@ class NeuralRegressor:
             "y_std": self.y_std,
             "interval_offset": self.interval_offset,
             "history": self.history,
+            "age_stats": None if self.age_stats is None else list(self.age_stats),
         }
 
     @classmethod
     def from_state(cls, state: dict[str, Any]) -> NeuralRegressor:
         cfg = dict(state["config"])
         cfg["quantiles"] = tuple(cfg["quantiles"])
-        kw = state["model_kwargs"]
+        kw = copy.deepcopy(state["model_kwargs"])  # a refit writes to it, not the caller's
         # Models saved before these options existed used the original architecture.
         cfg.setdefault("numeric_embedding", kw.get("numeric_embedding", "linear"))
         cfg.setdefault("growth_head", kw.get("age_index") is not None)
-        obj = cls(TrainConfig(**cfg), kw["n_numeric"], kw["embed_dims"], kw["n_categories"])
+        age = state.get("age_stats")  # a refit rebuilds the launch term from it
+        obj = cls(TrainConfig(**cfg), kw["n_numeric"], kw["embed_dims"], kw["n_categories"],
+                  None if age is None else tuple(age))  # fmt: skip
         obj.model_kwargs = kw
         for sd in state["members"]:
             m = ViewsNet(**kw)
