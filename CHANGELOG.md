@@ -1175,9 +1175,14 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
     training row has.
   - The fine-tuned title encoder (`sbert-ft`) encodes, and rebuilds after loading, under
     the shared encoder lock: two API requests at once could fail with "Already borrowed".
-  - Not changed yet, as both change the model's inputs and need measuring first: tags are
-    appended after the description and cut off with it at 1000 characters, and the
+  - Not changed yet, as it changes the model's inputs and needs measuring first: the
     fine-tuned title encoder is tuned on the same rows the network then trains on.
+- The description text keeps the tags when a long description doesn't fit its 1000
+  characters: the description is cut instead (tags up to 300 characters). Cutting the
+  joined text dropped every tag of a video with a long description. Text that fits is
+  exactly as before; the synthetic README data always fits (checked: all 2,927 videos'
+  text is identical), so its figures are unchanged. There is no real-data measurement of
+  the effect.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

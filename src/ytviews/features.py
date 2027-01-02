@@ -548,12 +548,28 @@ def numeric_frame(df: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(out, index=df.index)[NUMERIC_FEATURES].astype(float)
 
 
+DESCRIPTION_CHARS = 1000  # the description text encoded: description, then tags
+TAG_CHARS = 300  # the tags kept when the two don't fit
+
+
+def _description_and_tags(description: str, tags: str) -> str:
+    """The description then the tags, at most DESCRIPTION_CHARS. When they don't fit, the
+    description is cut, not the tags: cutting the joined text dropped every tag of any video
+    whose description ran past the limit (most real ones, with links and chapters). Text
+    that fits is exactly as before (the synthetic README data always fits, so its figures
+    are unchanged; there is no real-data measurement of the change)."""
+    full = clean_text(f"{description} {tags}")
+    if len(full) <= DESCRIPTION_CHARS:
+        return full
+    kept = clean_text(tags)[:TAG_CHARS].strip()
+    room = DESCRIPTION_CHARS - len(kept) - (1 if kept else 0)
+    return f"{clean_text(description)[:room].rstrip()} {kept}".strip()
+
+
 def description_text(df: pd.DataFrame) -> list[str]:
     tags = df["tags"].fillna("").str.replace("|", ", ", regex=False)
-    return [
-        clean_text(f"{d} {t}", max_chars=1000)
-        for d, t in zip(df["description"].fillna(""), tags, strict=True)
-    ]
+    return [_description_and_tags(d, t)
+            for d, t in zip(df["description"].fillna(""), tags, strict=True)]  # fmt: skip
 
 
 def title_text(df: pd.DataFrame) -> list[str]:
