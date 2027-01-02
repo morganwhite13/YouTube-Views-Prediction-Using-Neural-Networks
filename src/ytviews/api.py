@@ -356,9 +356,15 @@ def create_app(
         stamp = model_stamp(model_path)
         cached = state.get("p")
         unavailable = state.get("unavailable")  # read once: another thread may clear it
-        if cached is None and unavailable and unavailable[0] == stamp:
-            # missing or outdated, and unchanged since: no reload. A new exception each time:
-            # re-raising one object would chain every request's frames onto its traceback.
+        if (
+            cached is None
+            and unavailable
+            and unavailable[0] == stamp
+            and (unavailable[2] is None or time.monotonic() - unavailable[2] < RETRY_FAILED_S)
+        ):
+            # missing or outdated, and unchanged since (or failed just now): no reload. A new
+            # exception each time: re-raising one object would chain every request's frames
+            # onto its traceback.
             raise HTTPException(503, unavailable[1])
         if cached is not None:
             if unchanged(stamp):
@@ -388,7 +394,9 @@ def create_app(
             stamp = model_stamp(model_path)  # re-read: the files may have changed meanwhile
             cached = state.get("p")
             unavailable = state.get("unavailable")  # a request ahead of this one just failed
-            if cached is None and unavailable and unavailable[0] == stamp:
+            if (cached is None and unavailable and unavailable[0] == stamp
+                    and (unavailable[2] is None
+                         or time.monotonic() - unavailable[2] < RETRY_FAILED_S)):  # fmt: skip
                 raise HTTPException(503, unavailable[1])
             if cached is not None and unchanged(stamp):
                 return cached
@@ -404,11 +412,12 @@ def create_app(
                     if isinstance(exc, FileNotFoundError | OutdatedModelError) or (
                         is_incompatible_save(exc)  # saved by a ytviews whose classes changed
                     ):
-                        state["unavailable"] = (stamp, no_model(exc))
-                    else:  # a missing runtime, a damaged file...: not reloaded per request
+                        state["unavailable"] = (stamp, no_model(exc), None)  # until they change
+                    else:  # a damaged file, or short of memory...: retried after a while,
+                        # not per request (as a failed reload is)
                         log.exception("The model at %s could not be loaded", model_path)
                         state["unavailable"] = (stamp, "The model could not be loaded; see the "
-                                                       "server log.")  # fmt: skip
+                                                       "server log.", time.monotonic())  # fmt: skip
                     raise HTTPException(503, state["unavailable"][1]) from exc
                 if state.get("failed") != stamp:
                     log.warning("Model files changed but didn't load (%s); still serving the "

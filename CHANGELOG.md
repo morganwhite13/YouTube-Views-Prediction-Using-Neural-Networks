@@ -1209,6 +1209,25 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
     random held-out videos, not the newest. On the README data the network alone still
     covers 86% of the newest test uploads (target 80%), so a time-ordered holdout is not
     needed there.
+- API and app review fixes:
+  - API: a first model load that failed for a passing reason (short of memory, a temporary
+    I/O error) is tried again after a minute. It had answered 503 until a restart. /track
+    keeps answering a 500 for an error from inside the model, as round 142 decided: a 422
+    is for the caller's own mistakes.
+  - Thumbnail tips turn a phone photo upright (its EXIF orientation) before editing it. The
+    original was scored upright and every edit sideways.
+  - App: the last good model is kept as loaded. Reloading it by key could read files that
+    had changed since, and keep that mix as "good". New files that don't load are tried
+    again after a minute, not on every rerun of every session.
+  - App: when Claude is busy, the "Title ideas" tab shows a warning without ending the
+    run, so "Best time" and "Model report" are no longer left blank.
+  - App: the API's limits apply. 300-character titles, a 10,000-character description, 50
+    candidate titles, 20 plan titles, 50 recent uploads and 5 thumbnails per uploader
+    (with a warning for the rest). Uploads over 2 MB are refused by Streamlit itself
+    (`.streamlit/config.toml`, copied into the Docker image), not held in memory first.
+    Compared thumbnails are scored once, through the cache.
+  - App: upload folders and drafts files of sessions quiet for 2 days are removed, at
+    most hourly. Each visit had left its own behind.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

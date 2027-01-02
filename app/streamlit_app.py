@@ -5,8 +5,10 @@ from __future__ import annotations
 import math
 import os
 import re
+import shutil
 import tempfile
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import replace
@@ -54,9 +56,11 @@ def _model_key(path: str) -> str:
     last key that loaded keeps being served.
     """
     key = f"{path}::{model_stamp(path)}"
-    good = _last_good().get(path)
+    good = _last_good().get(path, (None, None))[0]
     if good is None or key == good:
         return key
+    if _held_back(path, key):
+        return good  # these files just failed to load: not tried again on every rerun
     age = model_files_age(path)
     if age is None or age < RELOAD_SETTLE_S:
         return good
@@ -64,9 +68,23 @@ def _model_key(path: str) -> str:
 
 
 @st.cache_resource
-def _last_good() -> dict[str, str]:
-    """Per model path, the last key that loaded (shared by every session of this server)."""
+def _last_good() -> dict[str, tuple[str, Predictor]]:
+    """Per model path, the last key that loaded and its model, kept as loaded rather than
+    reloaded by key (shared by every session of this server). Reloading it could read files
+    that have changed since, and keep that mix under the good key."""
     return {}
+
+
+@st.cache_resource
+def _failed_loads() -> dict[str, tuple[str, float]]:
+    """Per model path, the key whose files last failed to load (or changed while loading),
+    and the time before which they aren't tried again (as the API's)."""
+    return {}
+
+
+def _held_back(path: str, key: str) -> bool:
+    failed = _failed_loads().get(path)
+    return bool(failed) and failed[0] == key and time.monotonic() < failed[1]
 
 
 # A few entries: sessions may use different model folders; old versions of one get evicted.
@@ -78,16 +96,21 @@ def _load_model(key: str) -> Predictor:
 def load_model(key: str) -> Predictor:
     path = key.split("::")[0]
     good = _last_good().get(path)
+    if good is not None and (good[0] == key or _held_back(path, key)):
+        return good[1]  # (each rerun asks for the model several times)
     try:
         p = _load_model(key)
     except Exception:
-        if good is not None and good != key:  # the new files don't load: keep the old one
-            return _load_model(good)
+        if good is not None:  # the new files don't load: keep the old model
+            _failed_loads()[path] = (key, time.monotonic() + RETRY_FAILED_S)
+            return good[1]
         raise
-    if f"{path}::{model_stamp(path)}" != key and good is not None and good != key:
-        _load_model.clear()  # changed during the load: may be a mix, not kept
-        return _load_model(good)
-    _last_good()[path] = key
+    if f"{path}::{model_stamp(path)}" != key and good is not None:
+        _load_model.clear(key)  # changed during the load: may be a mix, not kept
+        _failed_loads()[path] = (key, time.monotonic() + RELOAD_SETTLE_S)
+        return good[1]
+    _last_good()[path] = (key, p)
+    _failed_loads().pop(path, None)
     return p
 
 
@@ -112,6 +135,14 @@ SHARED = "YTVIEWS_MODEL" in os.environ
 ALLOW_LLM = _on("YTVIEWS_ALLOW_LLM") and (not SHARED or _on("YTVIEWS_APP_ALLOW_LLM"))
 LLM_CONCURRENCY = 2
 RELOAD_SETTLE_S = 2.0
+RETRY_FAILED_S = 60.0  # new model files that didn't load are tried again after this long
+# The API's limits, so one visitor can't make a shared server encode unbounded input
+MAX_UPLOADS = 5  # thumbnails per uploader (the API's /plan takes 5)
+MAX_TITLES = 50  # candidate titles to compare (the API's /compare)
+MAX_PLAN_TITLES = 20  # alternative titles for a plan (the API's /plan)
+MAX_RECENT = 50  # recent uploads' views
+TITLE_CHARS, DESCRIPTION_CHARS = 300, 10_000
+TEMP_MAX_AGE_S = 2 * 86_400  # a session's upload folder or drafts file untouched this long
 
 
 @st.cache_resource
@@ -142,6 +173,32 @@ def _drafts_path() -> Path | None:
         return None  # $YTVIEWS_DRAFTS or ~/.ytviews/drafts.json
     sid = st.session_state.setdefault("_drafts_session", uuid.uuid4().hex)
     return Path(tempfile.gettempdir()) / f"ytviews-drafts-{sid}.json"
+
+
+@st.cache_resource(ttl=3600)
+def _sweep_temp() -> int:
+    """Remove the upload folders and drafts files of sessions gone quiet (at most hourly).
+    Each visit gets its own, and a reload starts a new session: nothing else removes them."""
+    removed, now = 0, time.time()
+    tmp = Path(tempfile.gettempdir())
+    for old in [*tmp.glob("ytviews_app_*"), *tmp.glob("ytviews-drafts-*.json")]:
+        try:
+            if now - old.stat().st_mtime < TEMP_MAX_AGE_S:
+                continue
+            if old.is_dir():
+                shutil.rmtree(old)
+            else:
+                old.unlink()
+            removed += 1
+        except OSError:
+            continue  # in use, or already gone
+    return removed
+
+
+def _capped(items: list, limit: int, what: str) -> list:
+    if len(items) > limit:
+        st.warning(f"Only the first {limit} {what} are used ({len(items)} given).")
+    return items[:limit]
 
 
 @st.cache_data(show_spinner=False, max_entries=512, ttl=600)
@@ -267,6 +324,7 @@ with st.sidebar:
         key="recent",
     )
     recent, ignored = parse_view_counts(recent_raw)
+    recent = _capped(recent, MAX_RECENT, "recent uploads")
     for x in ignored:
         st.warning(f"Ignored {x!r}: not a view count.")
     if recent:  # say how it was read: "12,345" is one number, not 12 and 345
@@ -305,8 +363,10 @@ st.title("📈 How many views will this video get?")
 cats = list(CATEGORY_NAMES)
 col1, col2 = st.columns([2, 1])
 with col1:
-    title = st.text_input("Title", key="title")
-    description = st.text_area("Description", height=100, key="description")
+    title = st.text_input("Title", key="title", max_chars=TITLE_CHARS)
+    description = st.text_area(
+        "Description", height=100, key="description", max_chars=DESCRIPTION_CHARS
+    )
     tags = st.text_input("Tags (comma-separated)", key="tags")
 with col2:
     if st.session_state["category"] not in cats:
@@ -318,6 +378,7 @@ with col2:
     days = st.slider("Views after N days", 1, 365, key="days")
     thumb_file = st.file_uploader("Thumbnail (optional)", type=["jpg", "jpeg", "png", "webp"])
 
+_sweep_temp()
 # temp file -> the name the user uploaded it as, for plans and reports
 UPLOAD_NAMES: dict[str, str] = st.session_state.setdefault("upload_names", {})
 
@@ -435,6 +496,7 @@ with plan_tab:
         )
     # everything the plan depends on: a different model, timezone, titles or thumbnails
     # make the shown plan stale, not only the form
+    plan_thumbs = _capped(list(plan_thumbs or []), MAX_UPLOADS, "thumbnails")
     plan_inputs = (model_key, _key(base), plan_zone, plan_titles, plan_llm,
                    tuple(f.file_id for f in plan_thumbs or []))  # fmt: skip
     if st.button("Make a plan", type="primary"):
@@ -445,7 +507,9 @@ with plan_tab:
             if free:
                 st.session_state["plan"] = make_plan(
                     predictor, base,
-                    extra_titles=[t.strip() for t in plan_titles.splitlines() if t.strip()],
+                    extra_titles=_capped([t.strip()[:TITLE_CHARS] for t in
+                                          plan_titles.splitlines() if t.strip()],
+                                         MAX_PLAN_TITLES, "alternative titles"),
                     thumbnails=_save_uploads(plan_thumbs, "ytviews_plan"),
                     timezone_name=plan_zone, use_llm=plan_llm,
                 )  # fmt: skip
@@ -579,7 +643,8 @@ with compare_tab:
         "\n".join([title, "Minecraft Survival Tutorial - Part 3", "$1 vs $10,000 Minecraft Build"]),
     )
     raw = st.text_area("Candidate titles", height=140, key="candidates")
-    titles = [t.strip() for t in raw.splitlines() if t.strip()]
+    titles = [t.strip()[:TITLE_CHARS] for t in raw.splitlines() if t.strip()]
+    titles = _capped(titles, MAX_TITLES, "titles")
     if titles:
         ranked = run(model_key, "compare_titles", _key(base), titles)
         st.bar_chart(ranked, x="title", y="median", horizontal=True, sort="-median")
@@ -628,10 +693,12 @@ with compare_tab:
         )
         # only the uploads that are readable images (the others get an error from
         # _save_uploads), each with its own file
-        pairs = [(p[0], f) for f in files or [] if (p := _save_uploads([f], "ytviews_cmp"))]
+        files = _capped(list(files or []), MAX_UPLOADS, "thumbnails")
+        pairs = [(p[0], f) for f in files if (p := _save_uploads([f], "ytviews_cmp"))]
         if len(pairs) >= 2:
             by_path = dict(pairs)
-            ranked_t = predictor.compare_thumbnails(base, list(by_path))
+            # through the cache: not every thumbnail scored again on each rerun
+            ranked_t = run(model_key, "compare_thumbnails", _key(base), list(by_path))
             cols = st.columns(len(pairs))
             for col, r in zip(cols, ranked_t.itertuples(), strict=False):
                 col.image(by_path[r.thumbnail], width="stretch")
@@ -653,17 +720,17 @@ with suggest_tab:
     if st.button("Suggest titles", type="primary"):
         with st.spinner("Generating and ranking titles..."), llm_slot(use_llm) as free:
             ideas = suggest_titles(predictor, base, use_llm=use_llm) if free else None
-        if ideas is None:
+        if ideas is None:  # not st.stop(): that would leave the later tabs blank
             st.warning("Claude is busy with other visitors' requests; try again shortly.")
-            st.stop()
-        st.dataframe(
-            ideas.assign(
-                median=ideas["median"].map(fmt),
-                vs_best=ideas["vs_best"].map("{:.0%}".format),
-            )[["title", "source", "median", "vs_best"]],
-            hide_index=True,
-            width="stretch",
-        )
+        else:
+            st.dataframe(
+                ideas.assign(
+                    median=ideas["median"].map(fmt),
+                    vs_best=ideas["vs_best"].map("{:.0%}".format),
+                )[["title", "source", "median", "vs_best"]],
+                hide_index=True,
+                width="stretch",
+            )
 
 with time_tab:
     import altair as alt

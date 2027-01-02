@@ -636,14 +636,16 @@ def thumbnail_tips(
     learned which thumbnails tend to go with more views on the data it was trained on; that
     is a correlation, so treat a small gain as a hint, not a promise.
     """
-    from PIL import Image, ImageEnhance
+    from PIL import Image, ImageEnhance, ImageOps
 
     if not predictor.features.uses_thumbnails:
         raise ValueError("this model was trained without thumbnails")
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     with Image.open(thumbnail) as img:
-        original = img.convert("RGB")
+        # upright, as the encoders read the original (a phone photo's EXIF orientation):
+        # the edits are saved without the tag, so they'd be scored and shown sideways
+        original = ImageOps.exif_transpose(img).convert("RGB")
     paths = {"original": str(thumbnail)}
     for name, steps in THUMBNAIL_EDITS:
         edited = original

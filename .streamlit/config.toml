@@ -1,0 +1,4 @@
+[server]
+# Thumbnails are checked at 2 MB (images.MAX_UPLOAD_BYTES): refuse bigger uploads before
+# they are held in memory, instead of Streamlit's default of 200 MB.
+maxUploadSize = 2
