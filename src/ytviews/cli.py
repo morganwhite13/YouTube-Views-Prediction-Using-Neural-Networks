@@ -1329,8 +1329,9 @@ def outliers(
     from .competitors import _seen_in_training
 
     latest = df.sort_values("fetched_at").drop_duplicates("video_id", keep="last")
-    channels = [channel_id] if channel_id else list(latest["channel_id"].unique())
-    if len(table) and _seen_in_training(p, latest, df, channels):
+    channels = [channel_id] if channel_id is not None else list(latest["channel_id"].unique())
+    # every video the table can list, not each channel's newest few
+    if len(table) and _seen_in_training(p, latest, df, channels, recent=None):
         surely = p.meta.get("trained_on") == "all data"
         typer.echo(f"\n(The model {'was' if surely else 'may have been'} trained on these "
                    "videos, so expectations are in-sample.)")  # fmt: skip

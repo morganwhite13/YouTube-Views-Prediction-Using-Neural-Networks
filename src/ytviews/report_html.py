@@ -181,7 +181,9 @@ def _num(x: Any, fmt: str) -> str:
 
 
 def _metrics_table(metrics: dict[str, dict[str, float]]) -> str:
-    rows = sorted(metrics.items(), key=lambda kv: kv[1]["mae_log"])
+    # NaN last: every comparison with NaN is False, and sorted would leave the rest unordered
+    rows = sorted(metrics.items(), key=lambda kv: (not np.isfinite(kv[1]["mae_log"]),
+                                                   kv[1]["mae_log"]))  # fmt: skip
     finite = [m["mae_log"] for _, m in rows if np.isfinite(m["mae_log"])]
     worst = max(finite, default=1.0) or 1.0
     out = [
@@ -348,7 +350,7 @@ def render_html(
       <li><b>{ds["videos"]:,}</b> videos</li><li><b>{ds["channels"]:,}</b> channels</li>
       <li>published <b>{start}</b> to <b>{end}</b></li>
       <li>median <b>{_fmt_views(ds.get(f"median_{raw_target}", ds["median_views"]))}</b>
-      {target} per video</li>
+      {target if f"median_{raw_target}" in ds else "views"} per video</li>
     </ul>
     {note}
   </header>

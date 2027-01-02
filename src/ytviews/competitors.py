@@ -30,6 +30,7 @@ class ChannelComparison:
     names: list[str]
     hints: list[str]
     in_sample: bool = False  # the model was trained on these videos
+    mixed_sample: bool = False  # on some channels' videos and not others': see to_markdown
 
 
 def _thumbnail_stats(paths: pd.Series) -> tuple[float, float]:
@@ -72,14 +73,18 @@ def _channel_metrics(
     )
     # when this channel was last measured: channels collected at different times aren't
     # side by side, and a pace says nothing about a channel that has since gone quiet
-    measured = rows["fetched_at"].max()
+    # the gap since the last upload counts from when the uploads were last listed: a
+    # refresh of the channel's stats alone doesn't look for new ones
+    listed = rows["fetched_at"].max()
+    measured = listed
     if "channel_fetched_at" in rows and rows["channel_fetched_at"].notna().any():
         measured = max(measured, rows["channel_fetched_at"].max())
     return {
         "measured on": f"{measured:%Y-%m-%d}",
         "subscribers": subs,
-        "uploads per week": (len(recent) - 1) / span_weeks if span_weeks > 0 else np.nan,
-        "days since last upload": (measured - published.iloc[-1]).total_seconds() / 86400,
+        # under a week of uploads is no pace: two a few hours apart would read as 50 a week
+        "uploads per week": (len(recent) - 1) / span_weeks if span_weeks >= 1 else np.nan,
+        "days since last upload": (listed - published.iloc[-1]).total_seconds() / 86400,
         "median views": recent["views"].median(),
         # views grow with age: a channel fetched when its uploads were a day old has fewer;
         # "vs model" allows for the age, this says how far the raw counts are comparable
@@ -183,11 +188,23 @@ def compare_channels(
     table = raw.apply(lambda col: [_display(m, v) for m, v in col.items()], result_type="expand")
     table.index = raw.index
 
-    hints = style_hints(raw, names[0], names[1:])
     # in-sample whenever a compared video could have been in training: a model trained on its
-    # train split only (--no-refit) still saw most of a channel's recent uploads
-    in_sample = _seen_in_training(predictor, latest, df, channel_ids)
-    return ChannelComparison(table, raw, names, hints, in_sample)
+    # train split only (--no-refit) still saw most of a channel's recent uploads. Per channel:
+    # in-sample scores sit near 1.00x, so one against an out-of-sample channel isn't a
+    # comparison of style, and such channels aren't taken as leaders for the hints
+    seen = {n: _seen_in_training(predictor, latest, df, [c])
+            for n, c in zip(names, channel_ids, strict=True)}  # fmt: skip
+    alike = [n for n in names[1:] if seen[n] == seen[names[0]]]
+    hints = style_hints(raw, names[0], alike)
+    mixed = len(set(seen.values())) > 1
+    if mixed:
+        hints.append(
+            "Left out of these comparisons, as scored differently (the model was or wasn't "
+            "trained on their videos, unlike yours): "
+            + ", ".join(n for n in names[1:] if n not in alike)
+            + "."
+        )
+    return ChannelComparison(table, raw, names, hints, any(seen.values()), mixed)
 
 
 def _seen_in_training(predictor, latest, df, channel_ids, recent=RECENT_UPLOADS) -> bool:
@@ -207,15 +224,24 @@ def _seen_in_training(predictor, latest, df, channel_ids, recent=RECENT_UPLOADS)
     return bool(pd.notna(first_seen) and first_seen <= trained_at)
 
 
+def _md(text: str) -> str:
+    """A channel name or hint as plain text in Markdown: not HTML, not table syntax."""
+    import html
+    import re
+
+    text = html.escape(" ".join(str(text).split()), quote=False)
+    return re.sub(r"([\\`*_\[\]|])", r"\\\1", text)
+
+
 def to_markdown(result: ChannelComparison) -> str:
     cols = ["metric", *result.names]
-    lines = ["| " + " | ".join(c.replace("|", "\\|") for c in cols) + " |",
+    lines = ["| " + " | ".join(_md(c) for c in cols) + " |",
              "|" + "---|" * len(cols)]  # fmt: skip
     for metric, row in result.table.iterrows():
         lines.append("| " + " | ".join([metric, *map(str, row.tolist())]) + " |")
     out = ["\n".join(lines), ""]
     if result.hints:
-        out += ["**What stands out**", ""] + [f"- {h}" for h in result.hints]
+        out += ["**What stands out**", ""] + [f"- {_md(h)}" for h in result.hints]
     out += ["", "_Against the model, 1.00x is what it expects for a channel of that size and "
             "topic; style differences are hints, not causes._"]  # fmt: skip
     if result.in_sample:

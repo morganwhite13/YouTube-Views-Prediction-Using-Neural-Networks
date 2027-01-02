@@ -1111,6 +1111,22 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   when the search keeps the draft's title or thumbnail, they were ranked with the top
   title-and-thumbnail pair, beside a "draft is already the best" headline. (A slot picked
   for that pair stays the recommended slot; the table may then rank another hour first.)
+- Competitor comparison and report review fixes:
+  - "Days since last upload" counts from when the channel's uploads were last listed: a
+    refresh of its stats alone made an active channel look quiet.
+  - No "uploads per week" from under a week of uploads (two a few hours apart read as 56 a
+    week, and could become a style hint).
+  - Channels the model was trained on score near 1.00x: one is no longer taken as a leader
+    against yours when yours is out-of-sample (or the other way round); the hints say
+    which channels were left out.
+  - Channel names and hints are plain text in the Markdown output (HTML and table syntax
+    escaped).
+  - The report's model table sorts a model with no error last instead of unordering the
+    rest; an older likes or comments model's median is labelled as views, as it is.
+  - `outliers` checks every listed video, not each channel's newest 30, for the in-sample
+    note.
+  - Not changed: each channel's gap is as of when it was measured (shown in the table);
+    counting to today would claim no uploads since for a channel not collected since.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

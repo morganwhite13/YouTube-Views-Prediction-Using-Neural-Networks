@@ -498,8 +498,9 @@ def render_model_card(meta: dict[str, Any]) -> str:
         f"* Source: {data_kind}",
         f"* {ds['videos']:,} videos from {ds['channels']:,} channels ({ds['rows']:,} snapshots), "
         f"published {str(ds['published_range'][0])[:10]} to {str(ds['published_range'][1])[:10]}",
-        f"* Median {target} per video (newest snapshot): "
-        f"{ds.get(f'median_{target}', ds['median_views']):,.0f}",
+        # an older model has no per-target median: its views median, labelled as views
+        f"* Median {target if f'median_{target}' in ds else 'views'} per video (newest "
+        f"snapshot): {ds.get(f'median_{target}', ds['median_views']):,.0f}",
         "",
         "## Evaluation",
         "",
