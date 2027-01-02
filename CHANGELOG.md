@@ -1158,6 +1158,16 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   holds fewer than 10 videos, not 10 rows. A few videos refreshed many times passed, and
   their error counted in the across-fold summary as much as a fold of hundreds. Tuning and
   the benchmark had no findings.
+- Store review fixes:
+  - A legacy import never overwrites a stored snapshot of the same time: files imported
+    with one `--fetched-at` (or sharing a checkout's modification time) replaced each
+    other's snapshots, and a richer API snapshot's likes and comments.
+  - A real fetch within minutes of a legacy snapshot replaces it: a legacy file is stamped
+    with its file's time, often "now" after a copy, and its old count stayed the latest.
+  - A read-only database made before some tables existed opens (those tables are empty
+    temporary ones); it raised "attempt to write a readonly database".
+  - A WAL database that can't be opened as it is (a read-only mount with no `-shm` file
+    beside it) is opened read-only and unchanging instead of failing.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

@@ -119,12 +119,34 @@ class VideoStore:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_S)
+        try:
+            self.conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
+        except sqlite3.OperationalError:
+            # a WAL file on a read-only mount (a collection host's copy in a container) can't
+            # be opened without creating its -shm beside it: read it as it is, unchanging
+            self.conn.close()
+            self.conn = sqlite3.connect(
+                f"{self.path.resolve().as_uri()}?mode=ro&immutable=1", uri=True,
+                timeout=BUSY_TIMEOUT_S,
+            )  # fmt: skip
         # WAL: readers don't block a collection job's commit, nor it them (it stays set in the
         # file). A read-only file or one locked right now: the rollback journal, as before.
         with contextlib.suppress(sqlite3.OperationalError):
             self.conn.execute("PRAGMA journal_mode=WAL")
-        self.conn.executescript(SCHEMA)
+        try:
+            self.conn.executescript(SCHEMA)
+        except sqlite3.OperationalError:
+            self._temporary_schema()
         self._migrate()
+
+    def _temporary_schema(self) -> None:
+        """A read-only (or locked) database made before some tables existed: those tables as
+        empty temporary ones, so reads work (the next open that can write creates them)."""
+        have = {r[0] for r in self.conn.execute("SELECT name FROM sqlite_master")}
+        for stmt in SCHEMA.split(";"):
+            words = stmt.split()
+            if words[:5] == ["CREATE", "TABLE", "IF", "NOT", "EXISTS"] and words[5] not in have:
+                self.conn.execute(stmt.replace("CREATE TABLE", "CREATE TEMP TABLE", 1))
 
     def _migrate(self) -> None:
         """Add columns introduced after a database was first created. Each step that writes
@@ -247,16 +269,29 @@ class VideoStore:
                     [row[c] for c in VIDEO_COLUMNS],
                 )
                 when = _utc_iso(rec["fetched_at"])
-                if self.conn.execute(  # one snapshot per collection run (several charts, a
-                    # refresh straight after a collect): repeats would weight it in training
-                    "SELECT 1 FROM video_stats WHERE video_id = ? AND fetched_at != ? AND "
-                    "ABS(julianday(fetched_at) - julianday(?)) * 86400 < ?",
-                    (rec["video_id"], when, when, SAME_RUN_SECONDS),
-                ).fetchone():
-                    n += 1
-                    continue
+                near = (
+                    "FROM video_stats WHERE video_id = ? AND fetched_at != ? AND "
+                    "ABS(julianday(fetched_at) - julianday(?)) * 86400 < ?"
+                )
+                args = (rec["video_id"], when, when, SAME_RUN_SECONDS)
+                if self.conn.execute("SELECT 1 " + near, args).fetchone():
+                    # one snapshot per collection run (several charts, a refresh straight after
+                    # a collect): repeats would weight it in training. But a legacy import is
+                    # stamped with its file's time (often "now" after a copy): a real fetch
+                    # beside it replaces it, or the old count would stay the latest
+                    legacy = str(self.conn.execute(
+                        "SELECT source FROM videos WHERE video_id = ?", (rec["video_id"],)
+                    ).fetchone()[0] or "").startswith("legacy:")  # fmt: skip
+                    if keep_existing or not legacy:
+                        n += 1
+                        continue
+                    self.conn.execute("DELETE " + near, args)
+                # a legacy import (keep_existing) never overwrites a snapshot of the same time:
+                # files imported with one --fetched-at, or sharing a checkout's mtime, would
+                # each replace the last one's, and a richer API snapshot too
+                verb = "INSERT OR IGNORE" if keep_existing else "INSERT OR REPLACE"
                 self.conn.execute(
-                    "INSERT OR REPLACE INTO video_stats VALUES (?,?,?,?,?)",
+                    verb + " INTO video_stats VALUES (?,?,?,?,?)",
                     (
                         rec["video_id"],
                         when,
@@ -561,12 +596,12 @@ class VideoStore:
         # become the video's "latest" count. Leave those out.
         when = _utc_iso(fetched_at)
         earlier = dict(self.conn.execute(
-            "SELECT video_id, MAX(views) FROM video_stats WHERE fetched_at < ? GROUP BY video_id",
+            "SELECT video_id, MAX(views) FROM video_stats WHERE fetched_at <= ? GROUP BY video_id",
             (when,),
         ).fetchall())  # fmt: skip
         # ...and one with more views than a snapshot fetched after it, the other way round
         later = dict(self.conn.execute(
-            "SELECT video_id, MIN(views) FROM video_stats WHERE fetched_at > ? GROUP BY video_id",
+            "SELECT video_id, MIN(views) FROM video_stats WHERE fetched_at >= ? GROUP BY video_id",
             (when,),
         ).fetchall())  # fmt: skip
         videos = [
