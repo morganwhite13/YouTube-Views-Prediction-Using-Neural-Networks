@@ -1107,9 +1107,10 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
     "now" read it as UTC, hours off the slot grid.
   - When only the thumbnail changed, the thumbnail-text-vs-title effect is credited to the
     thumbnail, not to a title left as it was.
-  - Not changed: the thumbnail and slot tables are ranked for the best title-and-thumbnail
-    pair even when the plan keeps the draft's (the plan picks the best subset of changes
-    afterwards); re-ranking them for the chosen version is a larger change.
+- The plan's thumbnail and publish-slot tables are ranked for the version it recommends:
+  when the search keeps the draft's title or thumbnail, they were ranked with the top
+  title-and-thumbnail pair, beside a "draft is already the best" headline. (A slot picked
+  for that pair stays the recommended slot; the table may then rank another hour first.)
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

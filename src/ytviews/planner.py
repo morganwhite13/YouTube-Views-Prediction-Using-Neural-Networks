@@ -186,10 +186,14 @@ def make_plan(
         day = video.published_at.astimezone(ZoneInfo(timezone_name)).replace(
             hour=0, minute=0, second=0, microsecond=0)  # fmt: skip
         start = day - timedelta(hours=1)  # the grid starts after start's hour: at midnight
-    slots = predictor.publish_times(improved, timezone_name, start=start)
-    # a draft dated later today: its day's hours already gone are no slot to recommend
-    ahead = slots[slots["published_at"] > pd.Timestamp(raw._now())]
-    slots = (ahead if len(ahead) else slots).reset_index(drop=True)
+
+    def slot_grid(version: VideoInput) -> pd.DataFrame:
+        grid = predictor.publish_times(version, timezone_name, start=start)
+        # a draft dated later today: its day's hours already gone are no slot to recommend
+        ahead = grid[grid["published_at"] > pd.Timestamp(raw._now())]
+        return (ahead if len(ahead) else grid).reset_index(drop=True)
+
+    slots = slot_grid(improved)
     best_slot = slots.loc[slots["median"].idxmax()]
     options["published_at"] = best_slot["published_at"].to_pydatetime()
 
@@ -201,6 +205,14 @@ def make_plan(
     preds = predictor.predict(versions)
     i = max(range(len(preds)), key=lambda j: (preds[j].median, -len(subsets[j])))
     best, best_pred = (video, draft_pred) if not subsets[i] else (versions[i], preds[i])
+    # the tables describe the version recommended: the search may have kept the draft's
+    # title or thumbnail, and then the pair they were ranked with isn't the plan
+    kept = replace(video, title=best.title, thumbnail_path=best.thumbnail_path)
+    if (kept.title, kept.thumbnail_path) != (improved.title, improved.thumbnail_path):
+        if ranked_thumbs is not None:
+            ranked_thumbs = predictor.compare_thumbnails(replace(video, title=best.title),
+                                                         candidates)  # fmt: skip
+        slots = slot_grid(kept)
     skip_cost = {}
     for key in subsets[i]:
         without = {k: v for k, v in subsets[i].items() if k != key}
