@@ -1192,6 +1192,12 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   - With subscribers but no history, the history the model imputes from subscribers
     counts under channel size. The "average inputs" baseline carried this channel's size,
     so a 1M- and a 1K-subscriber channel had different "average" videos.
+- Network, blend and baselines review: one finding, recorded rather than changed. The
+  launch curve reads the standardised age, clipped at 8 standard deviations, so with
+  training ages bunched tightly enough a very young video would read as older. For a
+  1-hour-old video that needs a log-age spread under 0.55; the README model's is 1.60.
+  Passing the age unclipped would change saved and exported models' inputs, so the limit
+  is noted in the code instead. The blend and the baselines had no findings.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
