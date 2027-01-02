@@ -88,9 +88,14 @@ def collect_channels(
     for i, ch in enumerate(channels, 1):
         if not ch.get("uploads_playlist"):
             continue
+        stored = 0
         try:
             ids = client.upload_ids(ch["uploads_playlist"], max_videos_per_channel)
-            videos = _filtered(client.videos(ids), **filters)
+            # stored a call's worth at a time: quota running out on a later one keeps these
+            for j in range(0, len(ids), BATCH):
+                videos = _filtered(client.videos(ids[j : j + BATCH]), **filters)
+                stored += len(videos)
+                total += store.upsert_videos(videos, source=source)
         except QuotaExceeded:
             raise
         except Exception as exc:
@@ -103,11 +108,10 @@ def collect_channels(
                 raise
             log.warning("Skipping channel %s: %s", ch["channel_id"], exc)
             continue
-        total += store.upsert_videos(videos, source=source)
         store.mark_uploads_collected(ch["channel_id"], utcnow_iso())
         if progress:
             progress(
-                f"[{i}/{len(channels)}] {ch['channel_title'][:40]:<40} +{len(videos):>3} videos "
+                f"[{i}/{len(channels)}] {ch['channel_title'][:40]:<40} +{stored:>3} videos "
                 f"(quota used: {client.quota_used})"
             )
     return total
@@ -161,8 +165,9 @@ def collect_trending(
                     raise
                 except Exception as exc:
                     # a category with no chart in a region, or an unknown region code: skip
-                    # this pair, keep the rest
-                    if http_status(exc) is None:
+                    # this pair, keep the rest; not a rate limit that outlasted the back-off,
+                    # which every next pair would hit and be skipped for too
+                    if http_status(exc) is None or is_rate_limited(exc):
                         raise
                     log.warning("Skipping trending %s/%s: %s", region, cat or "all", exc)
                     failed = (failed or 0) + 1
@@ -257,7 +262,19 @@ def refresh(client: YouTubeClient, store: VideoStore, include_channels: bool = T
     ids, n = store.video_ids_stalest_first(), 0
     for i in range(0, len(ids), BATCH):
         asked = ids[i : i + BATCH]
-        got = client.videos(asked)
+        try:
+            got = client.videos(asked)
+        except QuotaExceeded:
+            raise
+        except Exception as exc:
+            # an API error for this batch (a malformed stored id, a server error that
+            # outlasted the retries): it goes to the back, or every next run would start
+            # with it and fail again. A network failure or a rate limit still stops the run.
+            if http_status(exc) is None or is_rate_limited(exc):
+                raise
+            log.warning("Skipping %d videos (%s...): %s", len(asked), asked[0], exc)
+            store.mark_checked(asked, datetime.now(timezone.utc))
+            continue
         n += store.upsert_videos(got, source="refresh")
         # deleted, private or hidden: sorted behind the others next time, not first again
         returned = {v["video_id"] for v in got if v.get("views") is not None}

@@ -1087,6 +1087,16 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
     one shared file); every visitor could list, load and delete everyone's.
   - On a shared server Claude suggestions need `YTVIEWS_APP_ALLOW_LLM=1` as well as
     `YTVIEWS_ALLOW_LLM`, since the app has no access control, and at most two run at once.
+- Collection review fixes:
+  - `collect` stores each channel's videos a call's worth at a time: quota running out on a
+    channel's third call lost the two already paid for, and the next run paid again.
+  - `refresh` moves a batch the API refuses (a malformed stored id, a server error that
+    outlasted the retries) to the back and carries on; every later run started with it and
+    stopped there. A network failure, a rate limit or the quota still stops the run.
+  - Trending charts stop on a rate limit that outlasted the back-off instead of skipping
+    every next region as if it had no chart, behind a normal "Stored" message.
+  - The scheduled collection job saves the dataset after a collect or refresh that stopped
+    part-way (not after a failed restore), so a day's snapshots aren't lost with the runner.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
