@@ -7,6 +7,7 @@ file stays readable and survives app and model changes.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import locale
 import logging
@@ -27,6 +28,26 @@ MAX_NAME = 80
 # The web app serves every browser session from threads of one process: saves and deletes
 # (read, change, write the whole file) must not interleave.
 _LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _locked(path: Path):
+    """The thread lock, and a lock on a file beside the drafts: two app processes sharing the
+    file (two ``streamlit run``, or several workers) would each read the old file, write, and
+    lose the other's save. Where file locks aren't available, the thread lock alone."""
+    with _LOCK:
+        try:
+            import fcntl
+        except ImportError:  # Windows: one process per drafts file, as before
+            yield
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path.with_name(path.name + ".lock"), "a") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fh, fcntl.LOCK_UN)
 
 
 def drafts_path() -> Path:
@@ -117,7 +138,7 @@ def save_draft(
     cut = len(name) > room
     stem = name[:room].rstrip()
     name = stem + suffix
-    with _LOCK:
+    with _locked(path):
         drafts = _read(path, quarantine=True)
         # two long titles sharing their first MAX_NAME characters: number the second rather
         # than overwrite the first (re-saving the same title still overwrites its draft)
@@ -133,7 +154,7 @@ def save_draft(
 
 def delete_draft(name: str, path: Path | None = None) -> bool:
     path = path or drafts_path()
-    with _LOCK:
+    with _locked(path):
         drafts = _read(path)
         if name not in drafts:
             return False

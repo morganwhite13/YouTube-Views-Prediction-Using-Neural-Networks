@@ -57,6 +57,7 @@ def subscriber_change(
         return np.nan, np.nan
     now = float(snaps["subscribers_at_fetch"].iloc[-1])
     before = snaps[snaps["channel_fetched_at"] <= start]
+    after = snaps[snaps["channel_fetched_at"] > start]
     # a change needs a snapshot inside the period and one from about its start: an older
     # baseline would count months of growth as this period's
     period = (end - start) if end is not None else None
@@ -66,7 +67,22 @@ def subscriber_change(
         or (period is not None and before["channel_fetched_at"].iloc[-1] < start - period)
     ):
         return now, np.nan
-    return now, now - float(before["subscribers_at_fetch"].iloc[-1])
+    # the count at the period's start, between the snapshots either side of it: the one before
+    # alone can be most of a period older, and that period's growth would count again here
+    at_start = _at(
+        start,
+        before["channel_fetched_at"].iloc[-1],
+        float(before["subscribers_at_fetch"].iloc[-1]),
+        after["channel_fetched_at"].iloc[0],
+        float(after["subscribers_at_fetch"].iloc[0]),
+    )
+    return now, now - at_start
+
+
+def _at(t, t0, v0: float, t1, v1: float) -> float:
+    """The value at ``t`` on the line from (t0, v0) to (t1, v1)."""
+    span = (t1 - t0).total_seconds()
+    return v0 if span <= 0 else v0 + (v1 - v0) * (t - t0).total_seconds() / span
 
 
 SAME_RUN = timedelta(hours=1)  # a channel's stats are fetched soon after its videos
@@ -132,10 +148,28 @@ def views_gained(
             gained, n = gained + last, n + 1
             continue
         before = video[video["fetched_at"] <= start]
+        after = video[video["fetched_at"] > start]
+        if after.empty:
+            continue
+        published = video["published_at"].iloc[-1]
         if max_baseline_age is not None:
             before = before[before["fetched_at"] >= start - max_baseline_age]
-        if not before.empty and video["fetched_at"].iloc[-1] > start:
-            gained, n = gained + last - float(before["views"].iloc[-1]), n + 1
+        if (
+            before.empty
+            and pd.notna(published)
+            and (max_baseline_age is None or published >= start - max_baseline_age)
+        ):
+            # published shortly before the period, first measured in it: 0 views at publish
+            # is its baseline (else it counts in no period's views at all)
+            t0, v0 = published, 0.0
+        elif before.empty:
+            continue
+        else:
+            t0, v0 = before["fetched_at"].iloc[-1], float(before["views"].iloc[-1])
+        # its views at the start, between the snapshots either side: the one before alone
+        # can be most of a period older, and that period's views would count again here
+        base = _at(start, t0, v0, after["fetched_at"].iloc[0], float(after["views"].iloc[0]))
+        gained, n = gained + last - base, n + 1
     return gained, n
 
 
@@ -171,7 +205,10 @@ def weekly_digest(
     end = pd.Timestamp(end)
     end = end if end.tzinfo else end.tz_localize("UTC")
     start = end - timedelta(days=days)
-    later_sizes = "channel_fetched_at" in rows and bool((rows["channel_fetched_at"] > end).any())
+    # subscribers at publish came from every stored channel snapshot, including ones after
+    # the period that no video row carries (a stats-only refresh): always re-estimated from
+    # the snapshots up to its end
+    later_sizes = "channel_fetched_at" in rows
     rows = rows[rows["fetched_at"] <= end]  # nothing measured after the period counts
     if rows.empty:
         raise ValueError(f"no snapshots of channel {channel_id} on or before {end:%Y-%m-%d}")
@@ -185,7 +222,17 @@ def weekly_digest(
     # once, at its newest snapshot; then narrowed below.
     scored = outliers(predictor, rows, channel_id, latest_only=True)
 
-    out = [f"# {name}: {start:%d %b} - {end:%d %b %Y}", ""]
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo(timezone_name)  # the dates as the reader's calendar has them, as the slots
+    s_local, e_local = start.tz_convert(tz), end.tz_convert(tz)
+    s_fmt = "%d %b %Y" if s_local.year != e_local.year else "%d %b"
+    out = [f"# {name}: {s_local:{s_fmt}} - {e_local:%d %b %Y}", ""]
+    if rows["fetched_at"].max() <= start:  # nothing measured in the period: not "no uploads"
+        out += [f"No snapshots of this channel between {s_local:%d %b} and {e_local:%d %b %Y}: "
+                f"it was last collected {rows['fetched_at'].max().tz_convert(tz):%d %b %Y}. "
+                "Collect it to see this period.", ""]  # fmt: skip
+        return "\n".join(out)
     subs, subs_delta = subscriber_change(rows, channel_id, start, end)
     gained, n_gained = views_gained(rows, channel_id, start, max_baseline_age=end - start)
     facts = []

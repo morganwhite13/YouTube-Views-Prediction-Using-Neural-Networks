@@ -37,12 +37,16 @@ def test_views_gained_and_subscriber_change_from_snapshots():
         "subscribers_at_fetch": [100.0, 130.0, 130.0, 80.0, 90.0],
     })  # fmt: skip
     start = pd.Timestamp("2030-03-01", tz="UTC")
-    # +500 on the old video, all 300 of the new one; the stale one has nothing after start
-    assert views_gained(df, "c", start) == (800.0, 2)
-    assert subscriber_change(df, "c", start) == (130.0, 30.0)
+    # the old video's 500 from 28 Feb to 7 Mar, less the day before start (6/7 of it); all 300
+    # of the new one; the stale one has nothing after start
+    gained, n = views_gained(df, "c", start)
+    assert n == 2 and gained == pytest.approx(500 * 6 / 7 + 300)
+    subs, delta = subscriber_change(df, "c", start)
+    assert subs == 130.0 and delta == pytest.approx(30 * 6 / 7)
     # a period ending before the last channel snapshot doesn't count growth after it
     end = pd.Timestamp("2030-03-05", tz="UTC")
-    assert subscriber_change(df, "c", pd.Timestamp("2030-02-15", tz="UTC"), end) == (100.0, 10.0)
+    subs, delta = subscriber_change(df, "c", pd.Timestamp("2030-02-15", tz="UTC"), end)
+    assert subs == 100.0 and delta == pytest.approx(10 * 13 / 27)  # 15 Feb to 28 Feb of 1-28 Feb
 
 
 def test_digest_cli_writes_markdown(trained, synthetic_db, synthetic_df, tmp_path):

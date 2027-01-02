@@ -1127,6 +1127,19 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
     note.
   - Not changed: each channel's gap is as of when it was measured (shown in the table);
     counting to today would claim no uploads since for a channel not collected since.
+- Digest and drafts review fixes:
+  - Views gained and the subscriber change are measured from the period's start,
+    between the snapshots either side of it: the snapshot before alone could be most of
+    a period older, and that period's growth was counted again.
+  - A video published just before the period and first measured in it counts its views
+    from publish; it was counted in no period at all.
+  - Subscribers at publish are always re-estimated from channel snapshots up to the
+    period's end: a stats-only refresh after it, carried by no video row, leaked in.
+  - The header's dates are in the digest's time zone (as its slots are), with the start's
+    year when the period spans New Year.
+  - A period with no snapshots of the channel says so instead of "Nothing published".
+  - Drafts: saves and deletes also take a file lock beside the drafts file, so two app
+    processes sharing it don't lose each other's saves (thread lock alone on Windows).
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
