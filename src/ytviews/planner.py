@@ -57,7 +57,14 @@ class Plan:
         if self.uplift_explanation is None:
             return pd.DataFrame(columns=["lever", "factor"])
         eff = self.uplift_explanation.effects
-        lever = eff["group"].map(LEVERS).fillna("other")
+        levers = dict(LEVERS)
+        # the thumbnail's text against the title moves with either: credited to the one that
+        # changed (the title when both did), not to a title left as it was
+        if self.best.title == self.draft.title and self.best.thumbnail_path != (
+            self.draft.thumbnail_path
+        ):
+            levers["thumbnail text vs title"] = "thumbnail"
+        lever = eff["group"].map(levers).fillna("other")
         out = eff.groupby(lever)["log_effect"].sum()
         out = out[out.abs() > 1e-6].sort_values(ascending=False)
         skip = self.skip_cost or {}
@@ -180,6 +187,9 @@ def make_plan(
             hour=0, minute=0, second=0, microsecond=0)  # fmt: skip
         start = day - timedelta(hours=1)  # the grid starts after start's hour: at midnight
     slots = predictor.publish_times(improved, timezone_name, start=start)
+    # a draft dated later today: its day's hours already gone are no slot to recommend
+    ahead = slots[slots["published_at"] > pd.Timestamp(raw._now())]
+    slots = (ahead if len(ahead) else slots).reset_index(drop=True)
     best_slot = slots.loc[slots["median"].idxmax()]
     options["published_at"] = best_slot["published_at"].to_pydatetime()
 
@@ -382,6 +392,10 @@ def schedule(
     # read the clock once: if midnight passed between videos, their day indexes would name
     # different dates and two videos could land on one day
     start = start or datetime.now(timezone.utc)
+    if start.tzinfo is None:  # a naive start is local time, as publish_times (and calendar)
+        from zoneinfo import ZoneInfo  # read it; the gaps and "now" would read it as UTC
+
+        start = start.replace(tzinfo=ZoneInfo(timezone_name))
     grids = []
     for video in videos:
         # one call over local calendar days: stepping weeks in absolute time could land a
@@ -508,7 +522,13 @@ def calendar(
         video = video if video.as_of is not None else replace(video, as_of=now)
         for e in range(nd):
             t = when(j, e)
-            first = gap(t, last_upload) if last_upload is not None else video.days_since_last_upload
+            # a gap given outright is the gap as of the plan's start: it grows with the wait,
+            # as schedule reads it (else waiting would cost nothing)
+            first = (
+                gap(t, last_upload) if last_upload is not None
+                else None if video.days_since_last_upload is None
+                else float(video.days_since_last_upload) + max(gap(t, now), 0.0)
+            )  # fmt: skip
             if last_upload is not None and (t.date() - last_upload.astimezone(t.tzinfo).date()
                                             ).days < min_gap_days:  # fmt: skip
                 continue  # spaced from the channel's last (or already scheduled) upload too

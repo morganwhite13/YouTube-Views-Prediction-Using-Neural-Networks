@@ -1097,6 +1097,19 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
     every next region as if it had no chart, behind a normal "Stored" message.
   - The scheduled collection job saves the dataset after a collect or refresh that stopped
     part-way (not after a failed restore), so a day's snapshots aren't lost with the runner.
+- Planner review fixes:
+  - A draft dated later today is no longer told to publish at an hour already gone: the
+    slot grid started at midnight of its day.
+  - The calendar grows a gap since the last upload given outright with the wait, as
+    `schedule` does; the first video scored the same gap on every day, so waiting cost
+    nothing.
+  - `schedule` reads a naive start as local time in its time zone throughout; the gaps and
+    "now" read it as UTC, hours off the slot grid.
+  - When only the thumbnail changed, the thumbnail-text-vs-title effect is credited to the
+    thumbnail, not to a title left as it was.
+  - Not changed: the thumbnail and slot tables are ranked for the best title-and-thumbnail
+    pair even when the plan keeps the draft's (the plan picks the best subset of changes
+    afterwards); re-ranking them for the chosen version is a larger change.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
