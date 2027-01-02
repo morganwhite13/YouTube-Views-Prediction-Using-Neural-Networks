@@ -1056,6 +1056,13 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   - The saved refit's live error was 0.72-0.78x its reference (0.534 and 0.490 against
     0.680), so a degradation must reach about 1.6-1.7x before the 1.25x alarm. Recorded
     in `monitor.py`; one replay and one seed are not enough to change the threshold.
+- The drift reference, replayed at five dates (5-19 Dec) with two seeds each: the saved
+  model's live error stayed 0.49-0.53 while its reference ranged 0.49-0.68, so the live
+  ratio ran 0.72-1.05. False alarms at 1.25x stayed 0-5%; a real 1.5x degradation was
+  caught 9-98% of the time, depending on the date. The spread comes from the reference,
+  which mixes test videos at refreshed and at weeks-stale snapshots (0.62 vs 0.83 on
+  16 Dec), not from a fixed refit bias, so scaling it would not help. No change; recorded
+  in `monitor.py`. A scheduled retrain covers what the alarm misses.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

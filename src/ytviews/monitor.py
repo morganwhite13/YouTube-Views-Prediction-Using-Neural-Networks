@@ -40,6 +40,13 @@ DEGRADED_RATIO = 1.25  # live MAE this much above the training-time test MAE -> 
 # reach about 1.6-1.7x before it shows as 1.25x. One replay, one seed: not yet a basis for
 # another threshold. The reference is also only channels the split trained on in effect:
 # on the README data every test video's channel was in the training rows (267 of 267).
+# Round 154 replayed it at five dates (5-19 Dec), two seeds each: the live error stayed
+# 0.49-0.53, but the reference moved with the store (0.49-0.68), so the ratio ran
+# 0.72-1.05; false alarms 0-5%, a real 1.5x degradation caught 9-98% of the time. The
+# reference mixes test videos at their last snapshot, some refreshed and some weeks stale
+# (those score worse: 0.83 vs 0.62 on 16 Dec), and even the freshest snapshot alone gives
+# 0.50-0.69. No fixed factor fits that spread, so the rule stays; `--retrain always` (or a
+# scheduled retrain) covers what it misses.
 MIN_VIDEOS = 30
 # Videos whose prediction isn't a number are left out of the live error (one made it NaN, an
 # alarm nothing could clear); more than this share of them is itself "degraded".
