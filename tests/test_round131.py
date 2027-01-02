@@ -25,8 +25,9 @@ def test_the_grid_starts_at_the_next_hour(trained):
 
 
 def test_when_shows_dates_and_predictions_as_published(trained):
-    recent = VideoInput(**{**VIDEO.__dict__, "recent_video_age_days": [0.5],
-                           "recent_video_views": [50_000]})  # fmt: skip
+    # the inputs `when --recent-views 50000` builds (views, no ages): with an age the test's
+    # grid and the command's could rank near-tied slots differently at some times of day
+    recent = VideoInput(**{**VIDEO.__dict__, "recent_video_views": [50_000]})
     p = Predictor.load(trained[0])
     now = datetime.now(timezone.utc)
     grid = p.publish_times(replace(recent, as_of=now), "UTC")
