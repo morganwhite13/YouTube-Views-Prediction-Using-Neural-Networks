@@ -24,7 +24,8 @@ def _app(trained, monkeypatch, **env):
 def test_claude_toggles_are_hidden_unless_the_server_allows_them(trained, monkeypatch):
     at = _app(trained, monkeypatch)
     assert not [t for t in at.toggle if "Claude" in t.label]
-    at = _app(trained, monkeypatch, YTVIEWS_ALLOW_LLM="1")
+    # YTVIEWS_MODEL is set: a shared server, which needs the app's own opt-in too
+    at = _app(trained, monkeypatch, YTVIEWS_ALLOW_LLM="1", YTVIEWS_APP_ALLOW_LLM="1")
     assert len([t for t in at.toggle if "Claude" in t.label]) == 2
 
 
@@ -45,7 +46,7 @@ def test_zero_subscribers_is_a_new_channel_not_unknown(trained, monkeypatch):
 def test_drafts_with_huge_or_infinite_numbers_load_with_defaults(trained, monkeypatch, tmp_path):
     drafts = tmp_path / "drafts.json"
     drafts.write_text('{"d": {"title": "D", "subscribers": 1e20, "minutes": Infinity}}')
-    at = _app(trained, monkeypatch, YTVIEWS_DRAFTS=str(drafts))
+    at = _app(trained, monkeypatch, YTVIEWS_DRAFTS=str(drafts), YTVIEWS_SHARED_DRAFTS="1")
     next(b for b in at.button if b.label == "Load").click().run()
     assert not at.exception
     assert at.number_input(key="subscribers").value == 100_000

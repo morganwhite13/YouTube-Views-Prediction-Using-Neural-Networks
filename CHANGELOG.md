@@ -1067,6 +1067,26 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   videos' ages), measured on the same ten replayed models: the ratio's spread barely
   narrowed (0.75-1.05, standard deviation 0.099 vs 0.111) and a 1.5x degradation was caught
   50% of the time on average vs 47%. Not worth the change; recorded in `monitor.py`.
+- HTTP API review fixes:
+  - A `published_at` without a UTC offset is UTC on every endpoint; `/plan` read it in the
+    request's `timezone`, scoring another hour than `/predict` for the same video.
+  - Tags are read as the CLI reads them: stripped, empty ones dropped, and a `|` splits a
+    tag (the features store tags joined by `|`, so it counted as two).
+  - Base64 with line breaks (as `base64` and `encodebytes` wrap it) is accepted.
+  - New model files that failed to load are tried again after a minute; a passing failure
+    (memory with two models loaded, too many open files) kept the old model until the files
+    changed again.
+- Web app review fixes:
+  - It keeps serving the model that loaded while new files are being written, as the API
+    does: a rerun mid-save loaded a mix of old and new files, or found no model at all.
+  - On a shared server (`YTVIEWS_MODEL` set) load errors say nothing about the server's
+    paths or libraries, and an incompatible save is reported as needing a retrain. The
+    early-views forecast shows only its own input errors, and no longer blanks the tabs
+    after it.
+  - On a shared server each visitor's drafts are their own (`YTVIEWS_SHARED_DRAFTS=1` for
+    one shared file); every visitor could list, load and delete everyone's.
+  - On a shared server Claude suggestions need `YTVIEWS_APP_ALLOW_LLM=1` as well as
+    `YTVIEWS_ALLOW_LLM`, since the app has no access control, and at most two run at once.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

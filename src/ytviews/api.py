@@ -36,7 +36,7 @@ import tempfile
 import threading
 import time
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -62,6 +62,7 @@ log = logging.getLogger(__name__)
 # A model saved or copied in place changes its files one after another; a reload waits until
 # they have stayed the same for this long, so it never loads new files mixed with old ones.
 RELOAD_SETTLE_S = 2.0
+RETRY_FAILED_S = 60.0  # new model files that didn't load are tried again after this long
 
 from .images import MAX_UPLOAD_BYTES as MAX_THUMBNAIL_BYTES  # noqa: E402 - shared with the app
 
@@ -122,7 +123,17 @@ class Video(BaseModel):
         # far-off dates overflow when the video's age is added to them
         if value is not None and not 2005 <= value.year <= 2100:
             raise ValueError("published_at must be between 2005 and 2100")
+        if value is not None and value.tzinfo is None:
+            # UTC, as documented, for every endpoint: /plan would read it in its timezone
+            value = value.replace(tzinfo=timezone.utc)
         return value
+
+    @field_validator("tags")
+    @classmethod
+    def _clean_tags(cls, value: list[str]) -> list[str]:
+        # as the CLI and the app read them: stripped, empty ones dropped; a "|" would split
+        # one tag into two in the features (they are stored joined by "|")
+        return [t.strip() for tag in value for t in tag.split("|") if t.strip()]
 
     def to_input(self, thumbnail_path: str | None = None) -> VideoInput:
         fields = self.model_dump(exclude={"thumbnail_base64"})
@@ -171,7 +182,9 @@ _UPLOAD_STATUS = {"too_big": 413, "too_many_pixels": 413}  # the rest: 422
 
 def _decode_image(b64: str) -> bytes:
     try:
-        data = base64.b64decode(b64, validate=True)
+        # line breaks are how `base64` and encodebytes wrap it: not invalid
+        text = b64.decode("ascii", "replace") if isinstance(b64, bytes) else b64
+        data = base64.b64decode("".join(text.split()), validate=True)
     except (binascii.Error, ValueError) as exc:
         raise HTTPException(422, "thumbnail_base64 is not valid base64") from exc
     from .images import UploadError, clean_upload
@@ -328,7 +341,12 @@ def create_app(
         )
 
     def unchanged(stamp: str) -> bool:
-        return stamp in (state.get("stamp"), state.get("failed"))
+        if stamp == state.get("stamp"):
+            return True
+        # files that failed to load: not retried per request, but after a while in case the
+        # failure passes (memory with two models loaded, too many open files)
+        failed = state.get("failed")
+        return stamp == failed and time.monotonic() - state.get("failed_at", 0.0) < RETRY_FAILED_S
 
     def predictor() -> Predictor:
         """The model, reloaded when its files change, so one retrained in place (`ytviews
@@ -395,7 +413,7 @@ def create_app(
                 if state.get("failed") != stamp:
                     log.warning("Model files changed but didn't load (%s); still serving the "
                                 "previous model until they change again", exc)  # fmt: skip
-                state["failed"] = stamp
+                state.update(failed=stamp, failed_at=time.monotonic())
                 return cached
             if model_stamp(model_path) != stamp:  # changed during the load: may be a mix
                 if cached is not None:

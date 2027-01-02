@@ -30,6 +30,7 @@ def test_app_explains_the_range_and_saves_and_loads_drafts(trained, monkeypatch,
     model, _ = trained
     monkeypatch.setenv("YTVIEWS_MODEL", str(model))
     monkeypatch.setenv("YTVIEWS_DRAFTS", str(tmp_path / "drafts.json"))
+    monkeypatch.setenv("YTVIEWS_SHARED_DRAFTS", "1")  # one user: the drafts file itself
     at = AppTest.from_file(str(APP), default_timeout=60).run()
     assert any("in 10) end up between" in m.value for m in at.markdown)
     at.text_input(key="title").set_value("My saved title").run()
@@ -45,6 +46,7 @@ def test_app_plan_flow_shows_every_step(trained, monkeypatch, tmp_path):
     model, _ = trained
     monkeypatch.setenv("YTVIEWS_MODEL", str(model))
     monkeypatch.setenv("YTVIEWS_DRAFTS", str(tmp_path / "drafts.json"))
+    monkeypatch.setenv("YTVIEWS_SHARED_DRAFTS", "1")  # one user: the drafts file itself
     at = AppTest.from_file(str(APP), default_timeout=60).run()
     next(b for b in at.button if b.label == "Make a plan").click().run()
     steps = [m.value for m in at.markdown if m.value.startswith("#### ")]
@@ -93,6 +95,7 @@ def test_a_draft_out_of_bounds_or_missing_fields_loads_safely(trained, monkeypat
     model, _ = trained
     monkeypatch.setenv("YTVIEWS_MODEL", str(model))
     drafts = tmp_path / "drafts.json"
+    monkeypatch.setenv("YTVIEWS_SHARED_DRAFTS", "1")
     drafts.write_text(json.dumps({"old": {"title": "Old", "days": 0, "minutes": -1}}))
     monkeypatch.setenv("YTVIEWS_DRAFTS", str(drafts))
     at = AppTest.from_file(str(APP), default_timeout=60).run()
@@ -131,4 +134,6 @@ def test_a_model_that_fails_to_load_shows_an_error(trained, monkeypatch, tmp_pat
     weights.write_bytes(weights.read_bytes()[:100])
     monkeypatch.setenv("YTVIEWS_MODEL", str(model))
     at = AppTest.from_file(str(APP), default_timeout=60).run()
-    assert not at.exception and any("Could not load the model" in e.value for e in at.error)
+    # a shared server (YTVIEWS_MODEL fixed): nothing about its paths or libraries
+    assert not at.exception and any("isn't available" in e.value for e in at.error)
+    assert not any(str(model) in e.value for e in at.error)

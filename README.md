@@ -242,7 +242,12 @@ Before exposing the API beyond your own machine (the Docker image listens on all
 * set `YTVIEWS_CORS_ORIGINS=https://your.site` if a web page calls it from the browser;
 * leave `YTVIEWS_ALLOW_LLM` unset unless you want callers to spend your Anthropic credits on
   Claude title ideas (the web app hides its Claude toggles without it too); the API
-  ignores it unless `YTVIEWS_API_KEY` is also set, and runs at most two such calls at once;
+  ignores it unless `YTVIEWS_API_KEY` is also set, and runs at most two such calls at once.
+  The web app has no access control, so on a shared server (`YTVIEWS_MODEL` set) it also
+  needs `YTVIEWS_APP_ALLOW_LLM=1`, and it too runs at most two at once;
+* on a shared web app (`YTVIEWS_MODEL` set) each visitor's saved drafts are their own, kept
+  for their browser session; set `YTVIEWS_SHARED_DRAFTS=1` if the server has one user and
+  the drafts should go to `$YTVIEWS_DRAFTS` (default `~/.ytviews/drafts.json`);
 * set `YTVIEWS_API_DOCS=0` to hide the interactive docs and schema (`/docs`, `/openapi.json`),
   which stay public even with an API key.
 

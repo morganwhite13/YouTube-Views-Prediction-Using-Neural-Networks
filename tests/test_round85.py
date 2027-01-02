@@ -49,7 +49,7 @@ def test_a_draft_that_cannot_be_saved_is_a_message_not_a_traceback(trained, monk
                                                                    tmp_path):  # fmt: skip
     folder = tmp_path / "drafts.json"
     folder.mkdir()  # a directory where the file should be: every write fails with an OSError
-    at = _app(trained, monkeypatch, YTVIEWS_DRAFTS=str(folder))
+    at = _app(trained, monkeypatch, YTVIEWS_DRAFTS=str(folder), YTVIEWS_SHARED_DRAFTS="1")
     at.text_input(key="title").set_value("My video").run()
     at = next(b for b in at.button if b.label == "Save draft").click().run()
     assert not at.exception
@@ -59,7 +59,7 @@ def test_a_draft_that_cannot_be_saved_is_a_message_not_a_traceback(trained, monk
 def test_loading_a_draft_that_was_deleted_keeps_the_form(trained, monkeypatch, tmp_path):
     drafts = tmp_path / "drafts.json"
     drafts.write_text(json.dumps({"d": {"title": "Saved title"}}))
-    at = _app(trained, monkeypatch, YTVIEWS_DRAFTS=str(drafts))
+    at = _app(trained, monkeypatch, YTVIEWS_DRAFTS=str(drafts), YTVIEWS_SHARED_DRAFTS="1")
     at.text_input(key="title").set_value("Typed, not saved").run()
     drafts.write_text("{}")  # deleted in another session
     at = next(b for b in at.button if b.label == "Load").click().run()

@@ -6,6 +6,9 @@ import math
 import os
 import re
 import tempfile
+import threading
+import uuid
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,7 +26,8 @@ from ytviews.drafts import (
     save_draft,
 )
 from ytviews.evaluate import OURS_NAME
-from ytviews.predictor import Predictor, VideoInput, model_stamp
+from ytviews.nowcast import TrackInputError
+from ytviews.predictor import Predictor, VideoInput, model_files_age, model_stamp
 
 st.set_page_config(page_title="ytviews - YouTube view predictor", page_icon="📈", layout="wide")
 # Everything here is someone's draft: nothing is kept in the on-disk caches (embeddings, OCR)
@@ -43,14 +47,48 @@ def fmt(n: float) -> str:
 
 def _model_key(path: str) -> str:
     """The model path plus its files' fingerprint, so a model retrained in place
-    (`ytviews update`, `train --out` the same folder) is reloaded instead of served stale."""
-    return f"{path}::{model_stamp(path)}"
+    (`ytviews update`, `train --out` the same folder) is reloaded instead of served stale.
+
+    As the API does: new files are used once they have stayed the same for a moment (a save
+    or swap in progress is a mix of old and new files, or briefly no folder); until then the
+    last key that loaded keeps being served.
+    """
+    key = f"{path}::{model_stamp(path)}"
+    good = _last_good().get(path)
+    if good is None or key == good:
+        return key
+    age = model_files_age(path)
+    if age is None or age < RELOAD_SETTLE_S:
+        return good
+    return key
+
+
+@st.cache_resource
+def _last_good() -> dict[str, str]:
+    """Per model path, the last key that loaded (shared by every session of this server)."""
+    return {}
 
 
 # A few entries: sessions may use different model folders; old versions of one get evicted.
 @st.cache_resource(max_entries=3)
-def load_model(key: str) -> Predictor:
+def _load_model(key: str) -> Predictor:
     return Predictor.load(key.split("::")[0])
+
+
+def load_model(key: str) -> Predictor:
+    path = key.split("::")[0]
+    good = _last_good().get(path)
+    try:
+        p = _load_model(key)
+    except Exception:
+        if good is not None and good != key:  # the new files don't load: keep the old one
+            return _load_model(good)
+        raise
+    if f"{path}::{model_stamp(path)}" != key and good is not None and good != key:
+        _load_model.clear()  # changed during the load: may be a mix, not kept
+        return _load_model(good)
+    _last_good()[path] = key
+    return p
 
 
 def _key(video: VideoInput) -> str:
@@ -62,8 +100,48 @@ def _md(text: str) -> str:
     return re.sub(r"([\\`*_{}\[\]()#+\-.!$|<>~])", r"\\\1", text)
 
 
-# Claude suggestions cost money per call: off unless the server allows them, as in the API
-ALLOW_LLM = os.environ.get("YTVIEWS_ALLOW_LLM", "").lower() in ("1", "true", "yes")
+def _on(name: str) -> bool:
+    return os.environ.get(name, "").lower() in ("1", "true", "yes")
+
+
+# A shared server: YTVIEWS_MODEL fixed for every visitor (see the sidebar).
+SHARED = "YTVIEWS_MODEL" in os.environ
+# Claude suggestions cost money per call: off unless the server allows them. The app has no
+# access control (the API needs YTVIEWS_API_KEY for them), so on a shared server the app
+# needs its own opt-in, and runs a few at once.
+ALLOW_LLM = _on("YTVIEWS_ALLOW_LLM") and (not SHARED or _on("YTVIEWS_APP_ALLOW_LLM"))
+LLM_CONCURRENCY = 2
+RELOAD_SETTLE_S = 2.0
+
+
+@st.cache_resource
+def _llm_slots() -> threading.BoundedSemaphore:
+    return threading.BoundedSemaphore(LLM_CONCURRENCY)
+
+
+@contextmanager
+def llm_slot(used: bool):
+    """Yields False when Claude is asked for and every slot is busy."""
+    if not used:
+        yield True
+        return
+    slots = _llm_slots()
+    if not slots.acquire(blocking=False):
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        slots.release()
+
+
+def _drafts_path() -> Path | None:
+    """On a shared server each visitor's drafts are their own (unless YTVIEWS_SHARED_DRAFTS
+    says the server has one user): a file for this browser session."""
+    if not SHARED or _on("YTVIEWS_SHARED_DRAFTS"):
+        return None  # $YTVIEWS_DRAFTS or ~/.ytviews/drafts.json
+    sid = st.session_state.setdefault("_drafts_session", uuid.uuid4().hex)
+    return Path(tempfile.gettempdir()) / f"ytviews-drafts-{sid}.json"
 
 
 @st.cache_data(show_spinner=False, max_entries=512, ttl=600)
@@ -111,7 +189,7 @@ def _load_draft(name: str) -> None:
     Fields the draft lacks go back to their defaults, so nothing from the previous form is
     mixed in; values outside a widget's bounds (a hand-edited file) fall back the same way.
     """
-    saved = load_drafts()  # {} if the file can't be read right now
+    saved = load_drafts(_drafts_path())  # {} if the file can't be read right now
     if name not in saved:  # deleted meanwhile, or unreadable: keep the form as it is
         st.session_state["draft_error"] = (
             f"Couldn't load \"{name}\": it was deleted, or the drafts file can't be read "
@@ -142,14 +220,24 @@ with st.sidebar:
     try:
         model_key = _model_key(model_path)
         predictor = load_model(model_key)
-    except FileNotFoundError as exc:
-        st.error(str(exc))
-        st.stop()
     except Exception as exc:  # noqa: BLE001 - a bad backend setting, missing onnxruntime, ...
-        st.error(
-            f"Could not load the model in {model_path} ({type(exc).__name__}: {exc}). If it "
-            "is being retrained right now, reload the page in a minute."
-        )
+        from ytviews.predictor import is_incompatible_save
+
+        if fixed_model:  # visitors: nothing about the server's paths or libraries
+            print(f"ytviews app: the model at {model_path} could not be loaded: {exc!r}")
+            st.error("The model isn't available right now; please try again later.")
+        elif isinstance(exc, FileNotFoundError):
+            st.error(str(exc))
+        elif is_incompatible_save(exc):
+            st.error(
+                f"The model in {model_path} was saved by an incompatible ytviews version. "
+                "Retrain it with `ytviews train` or `ytviews update`."
+            )
+        else:
+            st.error(
+                f"Could not load the model in {model_path} ({type(exc).__name__}: {exc}). If "
+                "it is being retrained right now, reload the page in a minute."
+            )
         st.stop()
     if predictor.features.outdated:  # every prediction would fail with a traceback
         st.error(
@@ -188,14 +276,14 @@ with st.sidebar:
     )
 
     st.header("Drafts")
-    saved = load_drafts()
+    saved = load_drafts(_drafts_path())
     if saved:
         pick = st.selectbox("Saved drafts", list(saved), key="draft_pick")
         d1, d2 = st.columns(2)
         d1.button("Load", on_click=_load_draft, args=(pick,), width="stretch")
         if d2.button("Delete", width="stretch"):
             try:
-                delete_draft(pick)
+                delete_draft(pick, _drafts_path())
             except (OSError, ValueError) as exc:  # unreadable, corrupt, read-only, locked
                 st.error(f"Couldn't delete the draft: {exc}")
             else:
@@ -205,7 +293,7 @@ with st.sidebar:
     draft_name = st.text_input("Save the form as", placeholder="defaults to the title")
     if st.button("Save draft", width="stretch"):
         try:
-            name = save_draft(draft_name, _draft_fields())
+            name = save_draft(draft_name, _draft_fields(), _drafts_path())
         except (OSError, ValueError) as exc:  # DraftsUnreadable, or a read-only/full disk
             st.error(f"Couldn't save the draft: {exc}")
         else:
@@ -350,14 +438,20 @@ with plan_tab:
     plan_inputs = (model_key, _key(base), plan_zone, plan_titles, plan_llm,
                    tuple(f.file_id for f in plan_thumbs or []))  # fmt: skip
     if st.button("Make a plan", type="primary"):
-        with st.spinner("Trying titles, thumbnails and publish times..."):
-            st.session_state["plan"] = make_plan(
-                predictor, base,
-                extra_titles=[t.strip() for t in plan_titles.splitlines() if t.strip()],
-                thumbnails=_save_uploads(plan_thumbs, "ytviews_plan"),
-                timezone_name=plan_zone, use_llm=plan_llm,
-            )  # fmt: skip
-            st.session_state["plan_for"] = plan_inputs
+        with (
+            st.spinner("Trying titles, thumbnails and publish times..."),
+            llm_slot(plan_llm) as free,
+        ):
+            if free:
+                st.session_state["plan"] = make_plan(
+                    predictor, base,
+                    extra_titles=[t.strip() for t in plan_titles.splitlines() if t.strip()],
+                    thumbnails=_save_uploads(plan_thumbs, "ytviews_plan"),
+                    timezone_name=plan_zone, use_llm=plan_llm,
+                )  # fmt: skip
+                st.session_state["plan_for"] = plan_inputs
+            else:
+                st.warning("Claude is busy with other visitors' requests; try again shortly.")
     plan = st.session_state.get("plan")
     stale = plan is not None and st.session_state.get("plan_for") != plan_inputs
     if stale:
@@ -387,7 +481,7 @@ with plan_tab:
         if not stale and k2.button("Save the best version as a draft", width="stretch"):
             fields = _draft_fields() | {"title": plan.best.title}
             try:
-                name = save_draft(plan.best.title, fields, suffix=" (plan)")
+                name = save_draft(plan.best.title, fields, _drafts_path(), suffix=" (plan)")
                 st.toast(f'Saved "{_md(name)}"')
             except (OSError, ValueError) as exc:
                 st.error(f"Couldn't save the draft: {exc}")
@@ -448,29 +542,33 @@ with predict_tab:
             live = replace(base, as_of=datetime.now(timezone.utc).replace(second=0, microsecond=0))
             try:
                 nc = run(model_key, "track", _key(live), float(seen), hours / 24)
-            except (ValueError, OverflowError) as exc:
+            except TrackInputError as exc:  # written for the user
+                nc = None
                 st.error(f"Can't forecast from these numbers: {exc}")
-                st.stop()
-            pace = nc.vs_expected
-            st.metric(
-                "Pace vs the model's expectation",
-                f"{pace:.2f}x",
-                delta=f"expected ~{fmt(nc.expected_views)} by now",
-                delta_color="off",
-            )
-            if not nc.calibrated:
-                st.warning(
-                    "This model has no repeat snapshots to calibrate against, so the forecast "
-                    "assumes the current pace holds."
+            except (ValueError, OverflowError):  # from inside the model: not shown
+                nc = None
+                st.error("Can't forecast from these numbers.")
+            if nc is not None:
+                pace = nc.vs_expected
+                st.metric(
+                    "Pace vs the model's expectation",
+                    f"{pace:.2f}x",
+                    delta=f"expected ~{fmt(nc.expected_views)} by now",
+                    delta_color="off",
                 )
-            for note in nc.notes:  # out-of-range inputs, history that includes this video
-                st.warning(note)
-            st.line_chart(
-                nc.forecast.set_index("days")[["low", "median", "high"]],
-                y_label="cumulative views",
-                x_label="days",
-                color=["#9db9e3", "#1f4e9c", "#9db9e3"],
-            )
+                if not nc.calibrated:
+                    st.warning(
+                        "This model has no repeat snapshots to calibrate against, so the forecast "
+                        "assumes the current pace holds."
+                    )
+                for note in nc.notes:  # out-of-range inputs, history that includes this video
+                    st.warning(note)
+                st.line_chart(
+                    nc.forecast.set_index("days")[["low", "median", "high"]],
+                    y_label="cumulative views",
+                    x_label="days",
+                    color=["#9db9e3", "#1f4e9c", "#9db9e3"],
+                )
 
 with compare_tab:
     st.write("Enter alternative titles (one per line) to see which one the model prefers.")
@@ -553,8 +651,11 @@ with suggest_tab:
         help="Needs ANTHROPIC_API_KEY on the server; each click is a paid API call.",
     )
     if st.button("Suggest titles", type="primary"):
-        with st.spinner("Generating and ranking titles..."):
-            ideas = suggest_titles(predictor, base, use_llm=use_llm)
+        with st.spinner("Generating and ranking titles..."), llm_slot(use_llm) as free:
+            ideas = suggest_titles(predictor, base, use_llm=use_llm) if free else None
+        if ideas is None:
+            st.warning("Claude is busy with other visitors' requests; try again shortly.")
+            st.stop()
         st.dataframe(
             ideas.assign(
                 median=ideas["median"].map(fmt),
