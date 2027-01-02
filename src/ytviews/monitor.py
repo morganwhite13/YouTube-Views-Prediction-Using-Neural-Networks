@@ -54,10 +54,14 @@ class MonitorResult:
 
     @property
     def verdict(self) -> str:
+        total = self.n_videos + self.unscored
         if not self.live:
-            if self.unscored:
+            if self.unscored >= MIN_VIDEOS:
                 return (f"degraded: none of the {self.unscored} new videos could be scored "
                         "(predictions not finite); retrain")  # fmt: skip
+            if self.unscored:  # one odd video among the first few is not a broken model
+                return (f"too few new videos ({total}) to judge, and none could be scored "
+                        "(predictions not finite); keep collecting")  # fmt: skip
             return "no new videos yet"
         if not self.reference:
             return "no training-time reference to compare with"
@@ -70,8 +74,8 @@ class MonitorResult:
             return f"{SMALL_REFERENCE} ({ref_n}) to judge by"
         if self.in_sample:
             return "not a fair test: the model was trained on some of these videos"
-        if self.unscored and self.unscored > MAX_UNSCORED * (self.n_videos + self.unscored):
-            return (f"degraded: {self.unscored} of {self.n_videos + self.unscored} new videos "
+        if total >= MIN_VIDEOS and self.unscored > MAX_UNSCORED * total:
+            return (f"degraded: {self.unscored} of {total} new videos "
                     "could not be scored (predictions not finite); retrain")  # fmt: skip
         if self.n_videos < MIN_VIDEOS:
             return f"too few new videos ({self.n_videos}) to judge; keep collecting"

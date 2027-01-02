@@ -1033,6 +1033,19 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
     API gives no history; a month's growth is small next to the range), and the digest's
     re-estimate of subscribers keys on the snapshots video rows carry (a refresh stopped
     between channels and videos is the only case that differs).
+- Drift monitor and `update` review fixes:
+  - Unscorable new videos only call the model degraded from 30 new videos on: one odd
+    video among the first three was "degraded; retrain", and the keep-better gate then
+    promoted the retrain on too few videos to compare.
+  - A declined retrain records every new video, scored or not: with a model scoring none,
+    it recorded 0 and "waiting for 30 more new videos" never cleared.
+  - `update` puts back a model a swap stopped half way retiring (killed between the two
+    renames); it retrained with default settings and no keep-better check, leaving the
+    old model hidden.
+  - Not changed (recorded for a measurement round): the gate scores the candidate's
+    train-split model, not its refit; the reference includes test videos from channels the
+    split's training rows lacked, which live scoring leaves out; models saved before
+    `monitor_reference` compare with an all-snapshot error.
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 

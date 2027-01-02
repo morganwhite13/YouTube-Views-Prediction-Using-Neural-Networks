@@ -1977,18 +1977,30 @@ def _reexport_onnx(model: Path, had_export: bool) -> None:
                     f"`ytviews export-onnx {model}`.", fg="yellow")  # fmt: skip
 
 
+def _retired(model: Path) -> Path:
+    return model.with_name(f".{model.name}-retired")
+
+
+def _restore_retired(model: Path) -> bool:
+    """Put back the model an earlier swap stopped half way through retiring (killed between
+    the two renames): it is the only copy, with the tuned settings a retrain reuses."""
+    retired = _retired(model)
+    if retired.exists() and not model.exists():
+        retired.rename(model)
+        return True
+    return False
+
+
 def _promote(candidate: Path, model: Path) -> None:
     """Swap a freshly trained model folder in for the current one.
 
     Two renames instead of delete-then-rename: the folder is never half-deleted while a server
     (`ytviews serve`, the app) may be reading it.
     """
-    retired = model.with_name(f".{model.name}-retired")
+    retired = _retired(model)
+    _restore_retired(model)
     if retired.exists():
-        if not model.exists():  # an earlier swap stopped half way: that is the only copy
-            retired.rename(model)
-        else:
-            shutil.rmtree(retired)
+        shutil.rmtree(retired)
     model.rename(retired)
     try:
         candidate.rename(model)
@@ -2082,6 +2094,8 @@ def update(
                 typer.secho(f"thumbnails skipped: {exc}", fg="yellow")
 
     step("Checking the model")
+    if _restore_retired(model):
+        typer.secho(f"restored {model} from a swap that stopped half way", fg="yellow")
     df_all = _load_training_frame(db)
     existing = None
     watch = None  # the monitor result, when it ran
@@ -2146,7 +2160,8 @@ def update(
                 verdict.startswith(SMALL_REFERENCE) and watch.n_videos >= MIN_VIDEOS
             )
             declined = existing.meta.get("retrain_declined") or {}
-            if alarm and declined and watch.n_videos < declined.get("new_videos", 0) + MIN_VIDEOS:
+            seen = watch.n_videos + watch.unscored  # a model scoring none still counts them
+            if alarm and declined and seen < declined.get("new_videos", 0) + MIN_VIDEOS:
                 # the last retrain for this alarm did worse and was dropped: the same videos
                 # would only repeat it
                 typer.echo(f"a retrain for this was tried and kept the current model; waiting "
@@ -2222,7 +2237,7 @@ def update(
                 shutil.rmtree(target_dir)
                 if watch is not None and reason == watch.verdict:  # the monitor's alarm:
                     # remembered, so the next update doesn't redo it (not a forced retrain's)
-                    _note_declined(model, watch.n_videos)
+                    _note_declined(model, watch.n_videos + watch.unscored)
                 why = (
                     "the retrained one did worse" if check.b_finite and np.isfinite(check.mae_b)
                     else "the retrained one gives predictions that are not numbers"
