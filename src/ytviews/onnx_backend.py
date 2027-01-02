@@ -83,8 +83,11 @@ def _torch_version(version: str) -> tuple[int, int]:
     return int(major), int("".join(c for c in minor if c.isdigit()) or 0)
 
 
-def export_onnx(model_dir: str | Path, opset: int = 18) -> Path:
-    """Export a saved model's network ensemble to ONNX (needs torch and onnx)."""
+def export_onnx(model_dir: str | Path, opset: int = 18, verify: bool = True) -> Path:
+    """Export a saved model's network ensemble to ONNX (needs torch and onnx).
+
+    With ``verify``, the export is compared with PyTorch (:func:`verify_export`) and removed
+    if their predictions differ: every caller, not only the command, gets the check."""
     import torch
 
     from .predictor import Predictor, VideoInput
@@ -149,7 +152,64 @@ def export_onnx(model_dir: str | Path, opset: int = 18) -> Path:
         if (staging / name).exists():
             os.replace(staging / name, model_dir / name)
     shutil.rmtree(staging, ignore_errors=True)
+    if verify:
+        verify_export(model_dir)
     return model_dir / ONNX_FILE
+
+
+def _with_network(p: Any, network: Any) -> Any:
+    """``p``'s regressor with its network swapped for ``network`` (the blend kept)."""
+    import copy
+
+    reg = copy.copy(p.regressor)
+    if hasattr(reg, "nn"):
+        reg.nn = network
+        return reg
+    return network
+
+
+def verify_export(model_dir: str | Path) -> float:
+    """The largest relative difference between the ONNX export's predictions and PyTorch's
+    on probe inputs; over :data:`MAX_EXPORT_DIFF`, the export is removed and ValueError
+    raised. A model that uses thumbnails is probed with one as well as without."""
+    import tempfile
+
+    from .predictor import Predictor, VideoInput
+
+    model_dir = Path(model_dir)
+    torch_p = Predictor.load(model_dir, backend="torch")
+    try:
+        onnx_p = Predictor.load(model_dir, backend="onnx")
+    except ImportError:  # its encoders need PyTorch: compare the network with them loaded
+        onnx_p = Predictor(torch_p.features,
+                           _with_network(torch_p, OnnxNetwork.load(model_dir)),
+                           torch_p.meta)  # fmt: skip
+    probe = [VideoInput(title=t, subscribers=s) for t, s in (("Probe", 1e3), ("Another", 1e6))]
+    # very young: the blend runs the network on just the rows below its age floor, often one
+    young = [VideoInput(title="Young", subscribers=5e4, age_days=0.05)]
+    with tempfile.TemporaryDirectory() as tmp:
+        batches = [probe, probe[:1], young]
+        if torch_p.features.uses_thumbnails:  # the thumbnail-present path too
+            from PIL import Image
+
+            thumb = Path(tmp) / "probe.png"
+            img = Image.new("RGB", (320, 180), (200, 40, 40))
+            img.paste((30, 30, 220), (0, 0, 160, 90))
+            img.save(thumb)
+            batches.append([VideoInput(title="Thumb", subscribers=2e4, thumbnail_path=str(thumb))])
+        diff = 0.0
+        for batch in batches:
+            # the whole range: with a LightGBM-heavy blend the median barely involves the network
+            pairs = zip(torch_p.predict(batch), onnx_p.predict(batch), strict=True)
+            diff = max(diff, *(abs(getattr(a, f) - getattr(b, f)) / max(getattr(a, f), 1e-9)
+                               for a, b in pairs for f in ("low", "median", "high")))  # fmt: skip
+    if not diff <= MAX_EXPORT_DIFF:
+        remove_export(model_dir)
+        raise ValueError(
+            f"the ONNX export's predictions differ from PyTorch's by {diff:.1e} (over "
+            f"{MAX_EXPORT_DIFF:.0e}); it was removed"
+        )
+    return diff
 
 
 class OnnxNetwork:

@@ -120,7 +120,10 @@ class EmbeddingCache:
                 f"SELECT key, vec FROM emb WHERE ns = ? AND key IN ({','.join('?' * len(chunk))})",
                 [self.namespace, *chunk],
             )
-            out.update({k: np.frombuffer(v, dtype=np.float32) for k, v in rows})
+            # a torn write or another tool's row (not whole float32s, or NULL) is a miss, encoded
+            # again, not an error that stops the run the cache is only there to speed up
+            out.update({k: np.frombuffer(v, dtype=np.float32) for k, v in rows
+                        if isinstance(v, bytes) and len(v) % 4 == 0})  # fmt: skip
         return out
 
     def put_many(self, items: dict[str, np.ndarray]) -> None:

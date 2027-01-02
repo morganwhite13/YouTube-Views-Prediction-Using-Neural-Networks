@@ -156,7 +156,11 @@ def _open(path: Any, decode: int = DECODE_VERSION):
     # DecompressionBombError (over twice Pillow's pixel limit) is not an OSError: without it,
     # one huge thumbnail stopped a whole training run instead of counting as unreadable
     # a corrupt PNG chunk raises SyntaxError, some truncated files EOFError
-    except (OSError, ValueError, TypeError, SyntaxError, EOFError, Image.DecompressionBombError):
+    # anything else a malformed file raises in a decoder or EXIF parsing (struct.error,
+    # IndexError, KeyError, ZeroDivisionError...) is an unreadable image too
+    except (MemoryError, RecursionError):
+        raise
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -294,9 +298,11 @@ def face_stats(img) -> np.ndarray:
     import cv2
 
     rgb = np.asarray(img)
-    scale = 320 / max(rgb.shape[1], 1)
+    # by the longer side: a 256 x 65536 upload scaled by its width alone was scanned whole
+    scale = 320 / max(rgb.shape[0], rgb.shape[1], 1)
     if scale < 1:
-        rgb = cv2.resize(rgb, (320, max(1, int(rgb.shape[0] * scale))))
+        rgb = cv2.resize(rgb, (max(1, int(rgb.shape[1] * scale)),
+                               max(1, int(rgb.shape[0] * scale))))  # fmt: skip
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     side = max(12, int(min(gray.shape) * 0.08))
     found = _detector().detectMultiScale(gray, 1.1, 5, minSize=(side, side))

@@ -1140,6 +1140,20 @@ A rewrite of the project as the `ytviews` package. The original is kept in `lega
   - A period with no snapshots of the channel says so instead of "Nothing published".
   - Drafts: saves and deletes also take a file lock beside the drafts file, so two app
     processes sharing it don't lose each other's saves (thread lock alone on Windows).
+- ONNX, cache and image review fixes:
+  - Every ONNX export is compared with PyTorch and removed if they differ, including the
+    re-export after `update` retrains (only `export-onnx` checked before); a model that
+    uses thumbnails is probed with one too.
+  - An embedding-cache row that isn't whole float32s (a torn write) is a miss, encoded
+    again, instead of an error that stopped training or prediction.
+  - Any error decoding a thumbnail (a malformed EXIF block raises struct.error or
+    IndexError) counts as an unreadable image, not a stopped training run.
+  - Face detection scales an image by its longer side: a 256 x 65536 upload was scanned
+    at full size.
+  - Not changed: cached embeddings are keyed by the encoder's name, so a local encoder
+    folder retrained in place reuses old vectors; use a new folder name, or clear the
+    cache
+    (`$YTVIEWS_CACHE_DIR`, default `~/.cache/ytviews`).
   Every retrain that replaces a model trains beside it and swaps the folder in whole, so an
   interrupted run never leaves a mix of old and new files.
 
